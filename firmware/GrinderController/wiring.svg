@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" width="960" height="640" font-family="Helvetica, Arial, sans-serif">
+  <rect width="960" height="640" fill="#ffffff"/>
+  <defs>
+    <style>
+      .box { fill: #f4f4f4; stroke: #222; stroke-width: 2; }
+      .t { font-size: 14px; fill: #111; }
+      .tb { font-size: 15px; font-weight: bold; fill: #111; }
+      .ts { font-size: 12px; fill: #333; }
+      .tn { font-size: 13px; fill: #222; }
+      .pos { stroke: #d62828; stroke-width: 4; fill: none; stroke-linejoin: round; }
+      .neg { stroke: #111; stroke-width: 4; fill: none; stroke-linejoin: round; }
+      .v5  { stroke: #d62828; stroke-width: 2.5; fill: none; stroke-linejoin: round; }
+      .g5  { stroke: #111; stroke-width: 2.5; fill: none; stroke-linejoin: round; }
+      .sig { stroke: #e09f00; stroke-width: 2.5; fill: none; stroke-linejoin: round; }
+      .opt { stroke: #777; stroke-width: 2; fill: none; stroke-dasharray: 6 4; }
+      .dot { fill: #111; }
+    </style>
+  </defs>
+
+  <text x="40" y="44" font-size="22" font-weight="bold" fill="#111">Grinder controller wiring</text>
+  <text x="40" y="68" class="ts">Thick lines = motor power. Thin lines = 5 V / signal. Dashed = optional.</text>
+
+  <!-- Power supply -->
+  <text x="40" y="92" class="ts">Mains in: switched, fused, earthed (or use a sealed 24 V power brick)</text>
+  <rect x="40" y="100" width="200" height="130" rx="6" class="box"/>
+  <text x="56" y="128" class="tb">DC power supply</text>
+  <text x="56" y="150" class="t">12–24 V, set to ≤ 24.0 V</text>
+  <text x="56" y="170" class="ts">Rated for the motor's</text>
+  <text x="56" y="186" class="ts">running current + margin</text>
+  <text x="250" y="132" class="ts">+V</text>
+  <text x="250" y="182" class="ts">−V</text>
+
+  <!-- + line with fuse -->
+  <path class="pos" d="M240 140 H300"/>
+  <rect x="300" y="131" width="50" height="18" rx="3" fill="#fff" stroke="#222" stroke-width="2"/>
+  <text x="309" y="145" class="ts">FUSE</text>
+  <path class="pos" d="M350 140 H480"/>
+  <!-- − line -->
+  <path class="neg" d="M240 190 H480"/>
+
+  <!-- Bulk capacitor -->
+  <circle cx="420" cy="140" r="4" class="dot"/>
+  <circle cx="420" cy="190" r="4" class="dot"/>
+  <path d="M420 140 V158 M405 158 H435 M405 170 H435 M420 170 V190" stroke="#111" stroke-width="2.5" fill="none"/>
+  <text x="438" y="160" class="ts">+</text>
+  <text x="338" y="214" class="ts">1000–2200 µF, 50 V</text>
+  <text x="338" y="229" class="ts">low-ESR, near the ESC</text>
+
+  <!-- ESC -->
+  <rect x="480" y="100" width="230" height="180" rx="6" class="box"/>
+  <text x="496" y="126" class="tb">BBB Featherweight ESC v2</text>
+  <text x="496" y="145" class="ts">"FeatherESC" · up to 6S · 100 A peak</text>
+  <text x="496" y="161" class="ts">5 V 3 A BEC on the servo lead</text>
+  <text x="720" y="142" class="ts">M+</text>
+  <text x="720" y="182" class="ts">M−</text>
+  <text x="514" y="268" class="ts">+5V</text>
+  <text x="561" y="268" class="ts">GND</text>
+  <text x="608" y="268" class="ts">SIG</text>
+
+  <!-- Motor -->
+  <path class="pos" d="M710 150 H812"/>
+  <path class="neg" d="M710 190 H812"/>
+  <circle cx="860" cy="170" r="50" fill="#f4f4f4" stroke="#222" stroke-width="2"/>
+  <text x="860" y="167" class="tb" text-anchor="middle">M</text>
+  <text x="860" y="186" class="ts" text-anchor="middle">brushed DC</text>
+  <text x="860" y="242" class="ts" text-anchor="middle">Wrong way round? Swap the</text>
+  <text x="860" y="258" class="ts" text-anchor="middle">leads or Settings › Motor</text>
+
+  <!-- Servo lead: +5V and GND to the USB-C pigtail -->
+  <path class="v5" d="M530 280 V330 H360 V522 H420"/>
+  <path class="g5" d="M575 280 V350 H380 V500 H420"/>
+  <text x="350" y="300" class="tn" text-anchor="end">USB-C power pigtail</text>
+  <text x="350" y="317" class="ts" text-anchor="end">(5 V from the ESC's BEC)</text>
+
+  <!-- Signal to RX (GPIO20) -->
+  <path class="sig" d="M620 280 V320 H780 V460 H725"/>
+  <text x="790" y="380" class="tn">ESC signal</text>
+  <text x="790" y="396" class="ts">→ RX pin (GPIO20)</text>
+
+  <!-- Display board -->
+  <circle cx="575" cy="515" r="72" fill="#111" stroke="#222" stroke-width="2"/>
+  <text x="575" y="508" font-size="13" fill="#fff" text-anchor="middle" font-weight="bold">ESP32-2424S012C</text>
+  <text x="575" y="526" font-size="12" fill="#ccc" text-anchor="middle">round touchscreen</text>
+
+  <!-- USB-C block -->
+  <rect x="420" y="480" width="80" height="56" rx="5" class="box"/>
+  <text x="460" y="474" class="ts" text-anchor="middle">USB-C</text>
+  <text x="428" y="504" class="ts">GND</text>
+  <text x="428" y="526" class="ts">5V</text>
+
+  <!-- 4-pin JST-SH 1.0 mm block -->
+  <rect x="650" y="445" width="75" height="100" rx="5" class="box"/>
+  <text x="687" y="439" class="ts" text-anchor="middle">4-pin 1.0 mm</text>
+  <text x="656" y="464" class="ts">RX 20</text>
+  <text x="656" y="487" class="ts">GND</text>
+  <text x="656" y="510" class="ts">TX 21</text>
+  <text x="656" y="533" class="ts">3V3</text>
+  <text x="733" y="533" class="ts">leave unconnected</text>
+
+  <!-- Optional start switch on TX (GPIO21) -->
+  <path class="opt" d="M725 506 H745"/>
+  <rect x="745" y="500" width="40" height="12" fill="#fff" stroke="#777" stroke-width="2"/>
+  <path class="opt" d="M785 506 H805"/>
+  <path d="M805 506 L835 492" stroke="#777" stroke-width="2"/>
+  <circle cx="805" cy="506" r="3" fill="#777"/>
+  <circle cx="840" cy="506" r="3" fill="#777"/>
+  <path class="opt" d="M840 506 H870 V483 H725"/>
+  <text x="740" y="572" class="tn">Optional start switch (normally open)</text>
+  <text x="740" y="588" class="ts">e.g. portafilter microswitch, 1 kΩ in series</text>
+  <text x="740" y="604" class="ts">Settings › Motor › Start switch</text>
+
+  <!-- Notes -->
+  <text x="40" y="420" class="tb">Notes</text>
+  <text x="40" y="442" class="ts">• ESC max is 6S (25.2 V): don't turn a 24 V</text>
+  <text x="52" y="458" class="ts">supply's trim pot up.</text>
+  <text x="40" y="478" class="ts">• Keep the ESC's red BEC wire: it powers</text>
+  <text x="52" y="494" class="ts">the display.</text>
+  <text x="40" y="514" class="ts">• Never put 5 V on the 3V3 pin.</text>
+  <text x="40" y="534" class="ts">• 16 AWG (1.5 mm²) or heavier for supply</text>
+  <text x="52" y="550" class="ts">and motor wiring.</text>
+  <text x="40" y="570" class="ts">• Check the pin order printed next to the</text>
+  <text x="52" y="586" class="ts">4-pin socket before wiring it.</text>
+  <text x="40" y="606" class="ts">• Flash over USB with motor power off.</text>
+</svg>
