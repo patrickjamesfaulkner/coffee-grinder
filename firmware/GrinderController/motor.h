@@ -1,0 +1,51 @@
+// Motor control: drives the ESC with RC PWM and runs the grind sequences.
+#pragma once
+#include <stdint.h>
+
+enum MotorPhase {
+  PH_ARMING,      // power-up: holding neutral so the ESC arms
+  PH_IDLE,
+  PH_RUN,         // manual or timed run
+  PH_PULSE_ON,
+  PH_PULSE_OFF,
+  PH_JAM_REV,
+  PH_JAM_FWD,
+  PH_JAM_PAUSE,
+  PH_PAUSED,      // a manual/timed/pulse run on hold: neutral, its timer frozen
+};
+
+enum StopReason { STOP_NONE, STOP_USER, STOP_DONE, STOP_AUTO };
+
+namespace motor {
+  void begin();
+  void update();            // call every loop
+
+  void start();             // start a run in the current mode (ignored unless idle)
+  void pause();             // hold a running grind (ignored otherwise)
+  void resume();            // carry on from where it was paused
+
+  // Jam clearing. hold = keep cycling until endJamHold() (the button is let go),
+  // otherwise run the set number of cycles. Started during a grind, it pauses
+  // the grind first and leaves it paused afterwards.
+  void startJamClear(bool hold = false);
+  void endJamClear();       // stop clearing now (a grind underneath stays paused)
+
+  void stop(StopReason reason = STOP_USER);   // stops everything, including a paused run
+
+  MotorPhase phase();
+  bool armed();
+  bool busy();              // running anything, or a run on pause
+  bool isPaused();          // a grind on hold (not while jam clearing)
+  bool isJamClear();
+  bool isJamHold();
+  int activeMode();         // RunMode of the current/last run
+
+  uint32_t elapsedMs();     // since start
+  uint32_t remainingMs();   // timed mode only
+  int step();               // current pulse or jam cycle, 1-based
+  int steps();              // total pulses or jam cycles (0 while held)
+
+  int outputPct();          // actual signed output, -100..100
+  int pulseUs();            // pulse width currently sent to the ESC
+  StopReason takeStopReason();  // returns the last stop reason once, then STOP_NONE
+}
