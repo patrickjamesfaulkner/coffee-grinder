@@ -6,12 +6,11 @@ enum MotorPhase {
   PH_ARMING,      // power-up: holding neutral so the ESC arms
   PH_IDLE,
   PH_RUN,         // manual or timed run
-  PH_PULSE_ON,
-  PH_PULSE_OFF,
+  PH_PROFILE,     // grind profile: the steps' speeds in turn
   PH_JAM_REV,
   PH_JAM_FWD,
   PH_JAM_PAUSE,
-  PH_PAUSED,      // a manual/timed/pulse run on hold: neutral, its timer frozen
+  PH_PAUSED,      // a grind on hold: neutral, its timer frozen
 };
 
 enum StopReason { STOP_NONE, STOP_USER, STOP_DONE, STOP_AUTO };
@@ -41,9 +40,10 @@ namespace motor {
   int activeMode();         // RunMode of the current/last run
 
   uint32_t elapsedMs();     // since start
-  uint32_t remainingMs();   // timed mode only
-  int step();               // current pulse or jam cycle, 1-based
-  int steps();              // total pulses or jam cycles (0 while held)
+  uint32_t remainingMs();   // timed and profile runs
+  int step();               // current profile step or jam cycle, 1-based
+  int steps();              // profile steps or jam cycles in this run (0 while held)
+  int profileStep();        // settings index (0-4) of the profile step running or paused
 
   int outputPct();          // actual signed output, -100..100
   int pulseUs();            // pulse width currently sent to the ESC

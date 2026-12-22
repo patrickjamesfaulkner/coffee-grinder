@@ -2,24 +2,33 @@
 
 Touchscreen speed controller for a coffee grinder:
 
-**ESP32-2424S012C round touchscreen → RC PWM signal → BBB Featherweight Brushed ESC v2 → brushed DC motor**, powered from a 12–24 V DC supply.
+**Round touchscreen → RC PWM signal → BBB Featherweight Brushed ESC v2 → brushed DC motor**, powered from a 12–24 V DC supply.
+
+The same firmware runs on two display boards. The board is chosen by the chip you compile for:
+
+| Board | Chip | Screen |
+|---|---|---|
+| **ESP32-2424S012C** (the current prototype) | ESP32-C3 | 1.28" 240×240 round IPS LCD |
+| **Waveshare ESP32-S3-Touch-AMOLED-1.75** (the same board as the coffee scale) | ESP32-S3, 8 MB PSRAM | 1.75" 466×466 round AMOLED |
+
+The layout is designed at 240 px and scaled to the screen, so both boards look and behave the same.
 
 ![UI preview](ui-preview.png)
 
-*Rendered from the actual UI code in a desktop simulator. Top row: idle, grinding (pause and stop), paused, jam clear during a pause. Bottom row: back to paused afterwards, stopped, the Grind page in Manual and in Timed.*
+*Rendered from the actual UI code in a desktop simulator. Top row: the 240 px ESP32-2424S012C; bottom row: the 466 px Waveshare AMOLED (both shown at the same size). Left to right: idle, grinding, settings groups, the Motor page, the number editor and the colour picker.*
 
 ## What it does
 
 - **Speed dial**: drag the ring to set motor speed (0–100%).
-- **Three run modes**, tap the pill at the top to switch:
+- **Two run modes**, tap the pill at the top to switch:
   - **Manual**: runs until you press stop and shows elapsed time. A safety auto-stop (default 60 s) is built in.
   - **Timed**: grind by time. It counts down from your preset and stops itself.
-  - **Pulse**: N short bursts with a gap between them.
+- **Grind profiles (experimental)**: switch on *Settings → Experimental* to add a third mode, **Profile**. It runs up to five steps in turn, each a speed for a time. The default is 30% for 10 s, 50% for 5 s, 70% for 10 s, 40% for 20 s, then 100% for 3 s.
 - **Jam clear**: short reverse and forward bursts at a set power. Can be set to forward-only.
 - **Soft start**: ramps up instead of slamming on. This keeps the start-up surge from tripping the supply.
 - **Speed floor:** 0% is off, and 1% already starts at *Min power* (default 15%), so the motor never sits there humming without turning.
 - **Reverse motor** toggle, in case your grinder needs to run the other way.
-- **Settings grouped into pages** (Grind, Motor, Jam clear, Display, ESC signal, System), each with a one-line hint of what's inside.
+- **Settings grouped into pages** (Grind, Motor, Jam clear, Display, ESC signal, Experimental, System), each with a one-line hint of what's inside.
 - **Any accent colour** (picked from a colour ring) and **brightness**.
 - **Hardware STOP**: the board's BOOT button always stops the motor.
 - **Optional start switch**, e.g. a portafilter microswitch, set to *Toggle* or *Hold to run*.
@@ -35,7 +44,7 @@ The UI is black with white text and one accent colour you choose.
 
 | Part | Notes |
 |---|---|
-| ESP32-2424S012C (DIYmalls) | ESP32-C3, 1.28" 240×240 GC9A01 display, CST816D touch, USB-C |
+| ESP32-2424S012C (DIYmalls), **or** Waveshare ESP32-S3-Touch-AMOLED-1.75 | See the boards table above |
 | BBB Featherweight Brushed ESC v2 ("FeatherESC") | Up to 6S (25.2 V max), 100 A peak, centre brake, failsafe, safe-start, **5 V 3 A BEC** |
 | Brushed DC motor | 775 or 550 class suits this ESC |
 | 12–24 V DC supply | See sizing below |
@@ -44,8 +53,9 @@ The UI is black with white text and one accent colour you choose.
 
 | Part | Why |
 |---|---|
-| **USB-C power pigtail**: a USB-C *male* plug with two bare wires, or a USB-C male breakout board | Feeds the ESC's 5 V BEC into the display board's USB-C port. No soldering on the board. |
-| **4-pin JST-SH 1.0 mm pigtail** | Plugs into the board's 4-pin UART socket for the ESC signal. Check the bag first, some boards ship with one. |
+| *ESP32-2424S012C only:* **USB-C power pigtail**: a USB-C *male* plug with two bare wires, or a USB-C male breakout board | Feeds the ESC's 5 V BEC into the display board's USB-C port. No soldering on the board. |
+| *ESP32-2424S012C only:* **4-pin JST-SH 1.0 mm pigtail** | Plugs into the board's 4-pin UART socket for the ESC signal. Check the bag first, some boards ship with one. |
+| *AMOLED board only:* **Schottky diode** (1N5819, SS14 or similar, 1 A) and a 2.54 mm header lead | The diode goes in the ESC's 5 V line to header pin 1 (see Wiring). The servo lead plugs onto the header with Dupont-style connectors. |
 | **Inline fuse holder and blade fuse** | On the supply's + lead. Rate it at about the supply's rated current, and no more than the wire can carry. |
 | **Electrolytic capacitor, 1000–2200 µF, 50 V, low-ESR** | Across the ESC power input, close to the ESC, observing polarity. It soaks up spikes, including braking energy the supply can't absorb. |
 | **16 AWG (1.5 mm²) silicone wire** | For supply → ESC → motor. Use 14 AWG if the motor pulls more than about 15 A. |
@@ -65,7 +75,9 @@ The UI is black with white text and one accent colour you choose.
 
 ## Wiring
 
-See **[wiring.svg](wiring.svg)**.
+The motor side is the same for both boards. **[wiring.svg](wiring.svg)** shows the ESP32-2424S012C; the AMOLED board's connections are in the second table below.
+
+### ESP32-2424S012C
 
 | From | To |
 |---|---|
@@ -87,42 +99,70 @@ Things to get right:
 - **The ESC signal goes on RX (GPIO20) on purpose.** That pin stays quiet at boot, whereas TX sends boot messages for a moment.
 - **To flash new firmware, unplug the pigtail** and plug your computer into the USB-C port, with motor power off.
 
+### Waveshare ESP32-S3-Touch-AMOLED-1.75
+
+Everything goes to the board's 8-pin 2.54 mm header (H2). No USB-C pigtail is needed, and USB-C stays free for flashing.
+
+| From | To |
+|---|---|
+| ESC servo lead **red** (BEC +5 V) → **Schottky diode** (e.g. 1N5819 or SS14; stripe towards the board) | Header **pin 1 (VBUS)** |
+| ESC servo lead **black/brown** (GND) | Header **pin 2 (GND)** |
+| ESC servo lead **signal** | Header **pin 6 (GPIO16)** |
+| *Optional:* header **pin 7 (GPIO17)** → 1 kΩ → switch | Header **pin 2 (GND)** |
+| Header pins 3 (3V3), 4 (GPIO43), 5 (GPIO44) and 8 (GPIO18) | **Leave unconnected** |
+
+Things to get right:
+
+- **The diode matters.** Header pin 1 is wired straight to the USB-C socket's 5 V and the power chip's VBUS input (checked on Waveshare's schematic). The diode stops the ESC's 5 V and a computer's USB 5 V from fighting if both are connected, so flashing with the ESC connected is safe.
+- **GPIO16 is quiet at power-up** and isn't one of the chip's boot-mode pins. GPIO43 is avoided because it prints boot messages.
+- **No battery is needed.** The board runs from the ESC's 5 V.
+- **BOOT stops the motor**, as on the other board, and so does a short press of the **PWR** button. Holding PWR for several seconds switches the board off, and the ESC's failsafe then stops the motor.
+- **Size:** the board is 46 mm across (49 mm including the cover glass) and about 10.4 mm deep, with three M2 mounting holes.
+
 ---
 
 ## Software setup
 
-Tested with **esp32 core 3.3.6, lvgl 9.2.2, LovyanGFX 1.3.1**.
+Tested with **esp32 core 3.3.6, lvgl 9.2.2, LovyanGFX 1.3.1**, plus **SensorLib 0.3.1** for the AMOLED board's touch controller.
 
 ### Arduino IDE 2
 
 1. In **Boards Manager**, install **esp32 by Espressif Systems** (3.x).
-2. In **Library Manager**, install **lvgl version 9.2.2** (pick that exact version) and **LovyanGFX** (1.3.x).
+2. In **Library Manager**, install **lvgl version 9.2.2** (pick that exact version) and **LovyanGFX** (1.3.x). For the AMOLED board, also install **SensorLib** (0.3.1).
 3. Copy `extras/lv_conf.h` into your Arduino *libraries* folder so it sits next to the `lvgl` folder:
    `~/Documents/Arduino/libraries/lv_conf.h`
    **Copy it again whenever `extras/lv_conf.h` changes.** If the installed copy is out of date, the build stops with an "Outdated lv_conf.h" error rather than producing firmware that won't start.
-4. Open `GrinderController/GrinderController.ino` and set **Tools**:
-   - Board: **ESP32C3 Dev Module**
-   - USB CDC On Boot: **Enabled**
-   - Flash Size: **4MB**
-   - Partition Scheme: **Default 4MB with spiffs**
+4. Open `GrinderController/GrinderController.ino` and set **Tools** for your board:
+
+   | | ESP32-2424S012C | Waveshare AMOLED 1.75 |
+   |---|---|---|
+   | Board | **ESP32C3 Dev Module** | **ESP32S3 Dev Module** |
+   | USB CDC On Boot | **Enabled** | **Enabled** |
+   | Flash Size | **4MB** | **16MB** |
+   | Partition Scheme | **Default 4MB with spiffs** | **16M Flash (3MB APP/9.9MB FATFS)** |
+   | PSRAM | n/a | **OPI PSRAM** |
 5. Upload. If it won't connect, hold **BOOT**, tap **RESET**, release BOOT, then upload again.
 
 ### arduino-cli
 
 ```bash
-arduino-cli lib install "lvgl@9.2.2" "LovyanGFX@1.3.1"
+arduino-cli lib install "lvgl@9.2.2" "LovyanGFX@1.3.1" "SensorLib@0.3.1"
 ```
 
 ```bash
 cp extras/lv_conf.h ~/Documents/Arduino/libraries/lv_conf.h
 ```
 
-```bash
-arduino-cli compile -b esp32:esp32:esp32c3:CDCOnBoot=cdc .
-```
+ESP32-2424S012C:
 
 ```bash
-arduino-cli upload -b esp32:esp32:esp32c3:CDCOnBoot=cdc -p /dev/cu.usbmodem* .
+arduino-cli compile --upload -b esp32:esp32:esp32c3:CDCOnBoot=cdc -p /dev/cu.usbmodem* .
+```
+
+Waveshare AMOLED 1.75:
+
+```bash
+arduino-cli compile --upload -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi" -p /dev/cu.usbmodem* .
 ```
 
 (Run these from inside the `GrinderController` folder.)
@@ -148,9 +188,9 @@ arduino-cli upload -b esp32:esp32:esp32c3:CDCOnBoot=cdc -p /dev/cu.usbmodem* .
 
 | Element | Action |
 |---|---|
-| Outer ring | Tap or drag to set speed. 0% is off; 1–100% runs from *Min power* up to *Max power*. Dragging can't jump across the gap at the bottom. |
-| Pill (MANUAL / TIMED / PULSE) | Tap to switch modes; the touch area is generous. It also shows ARMING, PAUSED, JAM CLEAR, DONE, STOPPED and AUTO-STOP. |
-| Big number | **Manual**: elapsed time, or the last run's time. **Timed**: countdown or preset. **Pulse**: pulse count. Tap it while idle to edit that mode's main value. **Tap it while grinding to pause.** |
+| Outer ring | Tap or drag to set speed. 0% is off; 1–100% runs from *Min power* up to *Max power*. Dragging can't jump across the gap at the bottom. In Profile mode the ring shows the current step's speed instead and can't be dragged. |
+| Pill (MANUAL / TIMED, plus PROFILE when experimental options are on) | Tap to switch modes; the touch area is generous. It also shows ARMING, PAUSED, JAM CLEAR, DONE, STOPPED and AUTO-STOP. |
+| Big number | **Manual**: elapsed time, or the last run's time. **Timed**: countdown or preset. **Profile**: the profile's total time, then a countdown, with the step underneath (e.g. STEP 2/5). Tap it while idle to edit that mode's main value (in Profile mode, the steps). **Tap it while grinding to pause.** |
 | Middle button | ▶ start → ⏸ pause while grinding → ▶ resume. A paused grind stops its timer, so its run time and auto-stop only count time spent grinding. |
 | Right button | ⚙ settings while idle; ■ **stop** while grinding, paused or clearing a jam. |
 | Swipe up | Opens settings too, from anywhere on the home screen. It does nothing while a grind is running or paused, or when you're dragging the speed ring. |
@@ -162,12 +202,20 @@ arduino-cli upload -b esp32:esp32:esp32c3:CDCOnBoot=cdc -p /dev/cu.usbmodem* .
 
 **Accent colour:** drag around the outer colour ring to pick the hue. Drag along the inner arc to go from white (left) to full colour (right). Tap the centre ✓ to keep it, or swipe right across the middle to cancel. Icons on accent buttons switch between black and white automatically so they stay readable.
 
+**Grind profiles (experimental):** open *Experimental* and tap **Experimental** to switch it on. The five steps appear, and **Profile** joins the modes on the pill and in *Grind → Mode*. Each row shows its step, e.g. *Step 1  30% 10.0 s*.
+- Tap a step to edit it: set the speed and tap → to go on to the time, then ✓.
+- A step set to 0 s reads *Off* and is skipped.
+- A step at 0% rests the motor for that step's time.
+- Speeds use the same scale as the dial (Min power to Max power), and the soft start smooths each step up.
+
+![Grind profile screens](profile-preview.png)
+
+*Left to right: Experimental off, the step rows, a step's time editor, Mode with Profile, home in Profile mode, and a profile running step 3. Top row: ESP32-2424S012C; bottom row: AMOLED.*
+
 | Page | Setting | Range | Default |
 |---|---|---|---|
-| **Grind** (shows only the selected mode's settings) | Mode | Manual / Timed / Pulse | Manual |
+| **Grind** (shows only the selected mode's settings) | Mode | Manual / Timed (+ Profile when experimental) | Manual |
 | | Run time (Timed) | 0.5–60 s | 10.0 s |
-| | Pulse on / Pulse off | 0.1–5 s | 0.5 s |
-| | Pulses | 1–20 | 5 |
 | **Motor** | Reverse motor | On / Off | Off |
 | | Min power (output at 1% on the dial) | 0–50% | 15% |
 | | Max power (output at 100% on the dial) | 10–100% | 100% |
@@ -183,6 +231,8 @@ arduino-cli upload -b esp32:esp32:esp32c3:CDCOnBoot=cdc -p /dev/cu.usbmodem* .
 | | Brightness | 5–100% | 80% |
 | **ESC signal** | Min pulse / Neutral / Max pulse | µs | 1000 / 1500 / 2000 |
 | | Deadband | 0–100 µs | 25 µs |
+| **Experimental** | Experimental | On / Off. Off hides the steps and the Profile mode; switching it off while in Profile goes back to Manual. | Off |
+| | Step 1 – Step 5 (speed, then time) | 0–100%, 0–60 s. A step with 0 s is skipped (step 1 always has a time); 0% rests the motor for that step. | 30% 10 s, 50% 5 s, 70% 10 s, 40% 20 s, 100% 3 s |
 | **System** | Reset settings | | |
 
 ### Speed vs power
@@ -201,6 +251,11 @@ If you want true constant-RPM control or a watts readout, it needs a sensor. Tha
 - **Stop sends neutral immediately**, and the ESC brakes.
 - A **watchdog** resets the chip if the firmware ever stalls for 3 s. With no signal, the ESC's failsafe stops the motor.
 - Speeding up is ramped, and direction changes always pass through neutral with a pause.
+- **Screen saving:** AMOLED screens can burn in if a static picture is left on for hours.
+  - The screen dims after 1 minute untouched and switches off after 10 minutes. Both times are set in `config.h`.
+  - It never dims while the motor is running or paused.
+  - A touch, the start switch or a button wakes it. The touch that wakes a switched-off screen doesn't press anything, because you couldn't see what you were pressing.
+  - This works the same on both boards.
 - **Still fit a physical power switch within reach.** It's the real emergency stop.
 - **Mains:** if you use an open-frame supply, earth it and any metal chassis, and use a fused, switched inlet. If you're not confident wiring mains, use a sealed power brick instead.
 
@@ -208,7 +263,7 @@ If you want true constant-RPM control or a watts readout, it needs a sensor. Tha
 
 ## Testing
 
-`tests/` holds a desktop test suite that runs the real UI, motor and settings code against LVGL, with simulated touches and time. No hardware is needed. It is built with AddressSanitizer and UndefinedBehaviorSanitizer, so memory errors fail loudly.
+`tests/` holds a desktop test suite that runs the real UI, motor and settings code against LVGL, with simulated touches and time. No hardware is needed. It is built with AddressSanitizer and UndefinedBehaviorSanitizer, so memory errors fail loudly. **It runs twice, once per board** (240 px and 466 px), so every scaled layout and touch area is checked on both.
 
 ```bash
 make -C tests
@@ -216,7 +271,7 @@ make -C tests
 
 It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhere else, pass `LVGL_DIR=/path/to/lvgl`.
 
-- **Scripted tests (72):** each one checks the screen shown, the saved settings and the actual ESC pulse afterwards. They cover:
+- **Scripted tests (77, on each board):** each one checks the screen shown, the saved settings and the actual ESC pulse afterwards. They cover:
   - arming lock-out and start/stop
   - sliding a finger off buttons
   - taps in blank areas and outside the round glass
@@ -228,10 +283,12 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
   - races during screen changes
   - the motor starting from the external switch while a finger is on the screen
   - pause and resume (frozen timers, auto-stop, soft restart) and the jam button (tap, hold, slide off, 30 s cap, mid-grind)
+  - grind profiles: hidden until Experimental is on, each step's speed and timing, skipped and 0% steps, pause and jam mid-profile, the speed-then-time step editor, and moving settings saved by older firmware
+  - screen saving (dim, switch off, a waking touch doesn't press anything, never while running)
 - **Monkey test:** thousands of random taps, drags, long presses, double-taps and start-switch events across all screens. Every 5 ms it checks that:
   - the motor never reverses without passing neutral
   - output never exceeds Max power
-  - LVGL's memory use stays under 75% of its pool
+  - LVGL's memory use stays under 75% of its pool (on the board without PSRAM)
   - soft start is respected
   - the ESC pulse stays in range
   - nothing runs while the ESC is arming
@@ -239,19 +296,22 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
   - settings stay within their ranges
   - the UI can always get back home
 
-  For a longer soak, run `make -C tests monkey` (40 seeds × 2000 actions).
+  For a longer soak, run `make -C tests monkey` (40 seeds × 2000 actions per board).
 
 ---
 
 ## Tuning (`config.h`)
 
+Each board has its own section in `config.h`.
+
 | Setting | When to change |
 |---|---|
-| `LCD_SPI_HZ` | Speckles or glitches on screen: drop to `40000000` |
-| `LCD_INVERT` | Colours look like a photo negative |
-| `LCD_RGB_ORDER` | Red and blue swapped |
-| `LCD_ROTATION` | Picture rotated or mirrored (0–7) |
-| `TOUCH_ROTATION` | Touches land in the wrong place (0–7) |
+| `LCD_SPI_HZ` (ESP32-2424S012C) | Speckles or glitches on screen: drop to `40000000` |
+| `LCD_INVERT`, `LCD_RGB_ORDER` (ESP32-2424S012C) | Colours look like a photo negative, or red and blue are swapped |
+| `LCD_ROTATION` | Picture rotated (0–3; 4–7 also mirror on the ESP32-2424S012C) |
+| `TOUCH_ROTATION` (ESP32-2424S012C), `TOUCH_MIRROR_X/Y` (AMOLED) | Touches land in the wrong place |
+| `LCD_QSPI_HZ` (AMOLED) | Try `80000000` for faster full-screen redraws |
+| `DIM_AFTER_MS`, `DIM_BRIGHTNESS`, `SCREEN_OFF_AFTER_MS` | Screen saving timings |
 | `ESC_ARM_MS` | ESC needs longer at neutral to arm |
 | `PIN_ESC_SIGNAL`, `PIN_EXT_SWITCH` | Using different pins |
 
@@ -260,11 +320,15 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
 | File | Contents |
 |---|---|
 | `GrinderController.ino` | Setup, main loop, BOOT button, start switch, watchdog |
-| `config.h` | Pins, display options, ESC timing |
-| `motor.cpp/.h` | ESC signal and the run, pulse and jam sequences |
+| `config.h` | Board selection, pins, display options, screen saving, ESC timing |
+| `motor.cpp/.h` | ESC signal and the run, profile and jam sequences |
 | `ui.cpp/.h` | All screens (LVGL) |
-| `display.cpp/.h` | Display and touch driver (LovyanGFX) and LVGL glue |
+| `display.h` | Display interface shared by both boards |
+| `display_2424.cpp` | ESP32-2424S012C: LCD and touch (LovyanGFX), PWM backlight |
+| `display_amoled.cpp` | Waveshare AMOLED: CO5300 panel (LovyanGFX), CST9217 touch (SensorLib), PWR button |
+| `font_montserrat.c` | Embedded TrueType font for the AMOLED board's big readouts (only built for that board) |
 | `settings.cpp/.h` | Settings, ranges, defaults, saving |
 | `extras/lv_conf.h` | LVGL config (copy to your libraries folder) |
 | `wiring.svg` | Wiring diagram |
+| `ui-preview.png`, `profile-preview.png` | Screens rendered from the UI code |
 | `tests/` | Desktop touch tests (`make -C tests`) |

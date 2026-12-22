@@ -1,5 +1,8 @@
 // Automated touch tests for the grinder UI. Build and run with: make -C tests
 // Each test runs in a forked child with a fresh LVGL/UI/motor state and fake time.
+// The suite is built once per board (-DBOARD_2424S012 / -DBOARD_AMOLED_175). Tests
+// are written in 240 px design units; the harness scales touches and label
+// positions to the board's real screen size.
 //   simtest            run all tests (plus MONKEY_SEEDS random runs of MONKEY_ACTIONS each)
 //   simtest <name>     run one test
 #include <lvgl.h>
@@ -14,6 +17,7 @@
 #include <string>
 #include <vector>
 #include <Preferences.h>
+#include "config.h"
 #include "display.h"
 #include "motor.h"
 #include "settings.h"
@@ -27,17 +31,22 @@ uint32_t millis() { return fakeMs; }
 bool ledcAttachChannel(uint8_t, uint32_t, uint8_t, uint8_t) { return true; }
 bool ledcWrite(uint8_t, uint32_t) { return true; }
 static int lastBrightness = -1;
+static bool screenAsleep = false;
 void displaySetBrightness(int pct) { lastBrightness = pct; }
+void displaySleep(bool sleep) { screenAsleep = sleep; }
+bool displayPwrKey() { return false; }
 void displayBegin() {}
 
-static uint32_t drawBuf[240 * 40 / 2];
+static uint32_t drawBuf[LCD_W * 40 / 2];
 static void flushCb(lv_display_t* d, const lv_area_t*, uint8_t*) { lv_display_flush_ready(d); }
 
 static int tx = 0, ty = 0;
 static bool tdown = false;
+static constexpr int toScreen(int v) { return v * LCD_W / 240; }   // design units -> screen pixels
+static constexpr int toDesign(int v) { return v * 240 / LCD_W; }
 static void touchCb(lv_indev_t*, lv_indev_data_t* d) {
-  d->point.x = tx;
-  d->point.y = ty;
+  d->point.x = toScreen(tx);
+  d->point.y = toScreen(ty);
   d->state = tdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
@@ -108,7 +117,7 @@ static void collect(lv_obj_t* o, std::vector<Lbl>& out) {
   if (lv_obj_check_type(o, &lv_label_class)) {
     lv_area_t a;
     lv_obj_get_coords(o, &a);
-    out.push_back({ lv_label_get_text(o), (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, o });
+    out.push_back({ lv_label_get_text(o), toDesign((a.x1 + a.x2) / 2), toDesign((a.y1 + a.y2) / 2), o });
   }
   for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) collect(lv_obj_get_child(o, i), out);
 }
@@ -170,7 +179,9 @@ static const float DIAL0 = 150, DIAL100 = 390;
 
 static const char* groupOf(const char* row) {
   static const char* map[][2] = {
-    { "Mode", "Grind" }, { "Run time", "Grind" }, { "Pulse on", "Grind" }, { "Pulse off", "Grind" }, { "Pulses", "Grind" },
+    { "Mode", "Grind" }, { "Run time", "Grind" },
+    { "Experimental", "Experimental" }, { "Step 1", "Experimental" }, { "Step 2", "Experimental" },
+    { "Step 3", "Experimental" }, { "Step 4", "Experimental" }, { "Step 5", "Experimental" },
     { "Reverse motor", "Motor" }, { "Min power", "Motor" }, { "Max power", "Motor" }, { "Soft start", "Motor" },
     { "Auto-stop", "Motor" }, { "Start switch", "Motor" },
     { LV_SYMBOL_REFRESH "  Clear jam now", "Jam clear" }, { "Jam power", "Jam clear" }, { "Jam reverse", "Jam clear" },
@@ -203,6 +214,20 @@ static bool showRow(const char* row) {   // open the row's page and centre the r
   return scrollTo(row);
 }
 static bool openRow(const char* row) { return showRow(row) && tapText(row); }
+
+// Dial % -> output %, as motor.cpp maps it (default Min 15%, Max 100%)
+static int dialOut(int pct) {
+  if (pct <= 0) return 0;
+  const float hi = settings.maxPowerPct, lo = std::min((float)settings.minPowerPct, hi);
+  return (int)lroundf(lo + (hi - lo) * (pct - 1) / 99.0f);
+}
+// Switch experimental options on through the menu and pick the Profile mode
+static bool enableProfile() {
+  if (!openRow("Experimental")) return false;
+  if (!settings.experimental) return false;
+  if (!openRow("Mode") || !tapText("Profile")) return false;
+  return settings.mode == MODE_PROFILE;
+}
 
 
 // ---------------------------------------------------------------------------
@@ -237,7 +262,8 @@ static void monkey(uint32_t seed, int actions) {
       CHECK(false, "seed %u t=%u: output %d%% above max power %d%%", seed, fakeMs, out, settings.maxPowerPct); reported = true;
     }
     const int rampStep = 500 / (settings.rampDs * 100 + 1) + 1;   // % per 5 ms the soft start allows
-    if (motor::phase() == PH_RUN && settings.rampDs > 0 && out - lastOut > rampStep && lastOut >= 0 && out > 0 &&
+    const bool grind = motor::phase() == PH_RUN || motor::phase() == PH_PROFILE;
+    if (grind && settings.rampDs > 0 && out - lastOut > rampStep && lastOut >= 0 && out > 0 &&
         !(lastOut < settings.minPowerPct && out <= settings.minPowerPct + rampStep)) {   // jump to Min power + first step
       CHECK(false, "seed %u t=%u: soft start violated (%d -> %d in 5 ms)", seed, fakeMs, lastOut, out); reported = true;
     }
@@ -278,7 +304,7 @@ static void monkey(uint32_t seed, int actions) {
     else if (k < 94) { if (motor::busy()) motor::stop(); else motor::start(); step(rr(50, 400)); }   // start switch / BOOT
     else if (k < 96) { rndPoint(&x, &y); for (int i = 0; i < 2; i++) { tx = x; ty = y; tdown = true; step(50); tdown = false; step(rr(60, 200)); } }
     else if (k < 98) {   // deep navigation: open any settings row directly
-      static const char* rows[] = { "Mode", "Reverse motor", "Run time", "Pulse on", "Pulse off", "Pulses",
+      static const char* rows[] = { "Mode", "Reverse motor", "Run time", "Experimental", "Step 1", "Step 4",
         LV_SYMBOL_REFRESH "  Clear jam now", "Jam power", "Jam reverse", "Reverse time", "Forward time", "Jam cycles",
         "Max power", "Soft start", "Auto-stop", "Start switch", "Accent", "Brightness", "Min pulse", "Neutral",
         "Max pulse", "Deadband", "Reset settings", "Min power" };
@@ -295,13 +321,32 @@ static void monkey(uint32_t seed, int actions) {
     }
   }
   stepHook = nullptr;
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
   lv_mem_monitor_t mm;
   lv_mem_monitor(&mm);
   CHECK(mm.max_used < mm.total_size * 3 / 4, "seed %u: LVGL memory peak %u of %u", seed, (unsigned)mm.max_used,
         (unsigned)mm.total_size);
+#endif
   printf("    %d actions, %.0f s simulated, %d motor runs, screens:", done, fakeMs / 1000.0, runs);
   for (auto& kv : seen) printf(" %s=%d", kv.first.c_str(), kv.second);
   printf("\n");
+}
+
+// The settings layout saved by v1.2-v1.3 (versions 3 and 4), with the old Pulse mode = 2
+struct OldSettings {
+  int mode, speedPct, timedDs, pulseOnDs, pulseOffDs, pulseCount, minPowerPct, maxPowerPct, rampDs,
+      autoStopS, jamPowerPct, jamReverse, jamRevDs, jamFwdDs, jamCycles, accentHue, accentSat,
+      brightness, invertDir, extSwitch, escMinUs, escMidUs, escMaxUs, escDeadbandUs;
+};
+static OldSettings oldDefaults() {
+  return { 0, 60, 100, 5, 5, 5, 15, 100, 5, 60, 100, 1, 2, 2, 5, 190, 85, 80, 0, 0, 1000, 1500, 2000, 25 };
+}
+static void saveOld(uint16_t ver, const OldSettings& s) {
+  Preferences p;
+  p.begin("grinder", false);
+  p.putUShort("ver", ver);
+  p.putBytes("s", &s, sizeof s);
+  p.end();
 }
 
 // ---------------------------------------------------------------------------
@@ -367,7 +412,8 @@ static std::vector<Test> tests = {
           lv_obj_t* c = lv_obj_get_child(o, i);
           lv_area_t a;
           lv_obj_get_click_area(c, &a);
-          const bool fullScreen = lv_area_get_width(&a) >= 230;   // the dial's touch layer
+          const bool fullScreen = lv_area_get_width(&a) >= LCD_W - 10;   // the dial's touch layer
+          a.x1 = toDesign(a.x1); a.y1 = toDesign(a.y1); a.x2 = toDesign(a.x2) + 1; a.y2 = toDesign(a.y2) + 1;
           if (lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE) && !fullScreen) {
             a.x1 -= 4; a.y1 -= 4; a.x2 += 4; a.y2 += 4;
             keepOut.push_back(a);
@@ -719,11 +765,11 @@ static std::vector<Test> tests = {
       openSettings();
       openRow("Mode");
       const int m0 = settings.mode;
-      tap(120, 114); tap(120, 162); tap(30, 120); tap(210, 120);
+      tap(120, 138); tap(120, 80); tap(120, 196); tap(30, 120); tap(210, 120);   // Manual/Timed sit at 114 and 162
       CHECK(screen() == "choice", "gap tap left the choice screen (%s)", screen().c_str());
       CHECK(settings.mode == m0, "gap tap changed mode");
-      tapText("Pulse");
-      CHECK(settings.mode == MODE_PULSE && screen() == "page", "choosing Pulse failed");
+      tapText("Timed");
+      CHECK(settings.mode == MODE_TIMED && screen() == "page", "choosing Timed failed");
   } },
 
   { "confirm_swipe_back", [] {
@@ -866,8 +912,9 @@ static std::vector<Test> tests = {
 
   { "lvgl_memory_headroom", [] {
       armed();
+      settings.experimental = 1;               // every row showing
       const char* rows[] = { "Mode", "Reverse motor", "Min power", LV_SYMBOL_REFRESH "  Clear jam now", "Accent",
-                             "Brightness", "Neutral", "Reset settings", "Start switch" };
+                             "Brightness", "Neutral", "Step 5", "Reset settings", "Start switch" };
       for (const char* r : rows) {
         if (motor::busy()) { motor::stop(); step(300); }
         openRow(r);
@@ -875,12 +922,16 @@ static std::vector<Test> tests = {
         step(500);
         gotoGroupList();
       }
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
       lv_mem_monitor_t m;
       lv_mem_monitor(&m);
       printf("    LVGL memory: peak %u of %u bytes (%u%%)\n", (unsigned)m.max_used, (unsigned)m.total_size,
              (unsigned)(m.max_used * 100 / m.total_size));
       CHECK(m.max_used < m.total_size * 3 / 4, "LVGL memory peak %u is over 75%% of the %u byte pool",
             (unsigned)m.max_used, (unsigned)m.total_size);
+#else
+      printf("    (this board's LVGL uses PSRAM through malloc: no fixed pool to check)\n");
+#endif
   } },
 
   { "slide_off_and_back_on_stays_cancelled", [] {   // deliberate: a cancelled start needs a fresh tap
@@ -913,7 +964,7 @@ static std::vector<Test> tests = {
       armed();
       openSettings();
       openRow("Mode");
-      drag(60, 138, 220, 138);             // starts on the "Timed" button
+      drag(60, 162, 220, 162);             // starts on the "Timed" button
       CHECK(screen() == "page", "swipe didn't go back (%s)", screen().c_str());
       CHECK(settings.mode == MODE_MANUAL, "swipe selected an option (mode %d)", settings.mode);
   } },
@@ -921,9 +972,11 @@ static std::vector<Test> tests = {
   { "mode_pill_cycles", [] {
       armed();
       tap(120, PILL_Y); CHECK(settings.mode == MODE_TIMED, "1st tap");
-      tap(120, PILL_Y); CHECK(settings.mode == MODE_PULSE, "2nd tap");
-      tap(120, PILL_Y); CHECK(settings.mode == MODE_MANUAL, "3rd tap");
+      tap(120, PILL_Y); CHECK(settings.mode == MODE_MANUAL, "2nd tap: Profile offered with experimental off");
       CHECK(has("MANUAL"), "pill text not updated");
+      settings.experimental = 1;
+      tap(120, PILL_Y); tap(120, PILL_Y); CHECK(settings.mode == MODE_PROFILE && has("PROFILE"), "experimental on: no Profile");
+      tap(120, PILL_Y); CHECK(settings.mode == MODE_MANUAL, "Profile didn't cycle back to Manual");
   } },
 
   { "readout_opens_right_editor_per_mode", [] {
@@ -931,9 +984,11 @@ static std::vector<Test> tests = {
       tap(120, TIME_Y); CHECK(has("AUTO-STOP"), "Manual readout should edit Auto-stop"); drag(45, 135, 200, 135);
       tap(120, PILL_Y);
       tap(120, TIME_Y); CHECK(has("RUN TIME"), "Timed readout should edit Run time"); drag(45, 135, 200, 135);
+      settings.experimental = 1;
       tap(120, PILL_Y);
-      tap(120, TIME_Y); CHECK(has("PULSES"), "Pulse readout should edit Pulses"); drag(45, 135, 200, 135);
-      CHECK(screen() == "home", "not home at end");
+      tap(120, TIME_Y); CHECK(screen() == "page" && has("Step 1"), "Profile readout should open the profile steps");
+      drag(40, 120, 200, 120);
+      CHECK(screen() == "home", "back from the steps opened from home should go home (%s)", screen().c_str());
   } },
 
   { "double_tap_clear_jam_keeps_running", [] {
@@ -981,6 +1036,59 @@ static std::vector<Test> tests = {
       CHECK(screen() == "settings", "tap to stop a fling opened %s", screen().c_str());
   } },
 
+  // ---- screen saving (AMOLED burn-in) -------------------------------------------
+  { "screen_dims_then_switches_off", [] {
+      armed();
+      tap(60, 150);                            // blank area: counts as activity
+      step(DIM_AFTER_MS - 2000);
+      CHECK(lastBrightness == settings.brightness && !screenAsleep, "dimmed too early (brightness %d)", lastBrightness);
+      step(3000);
+      CHECK(lastBrightness == DIM_BRIGHTNESS && !screenAsleep, "didn't dim after %d s untouched (brightness %d)",
+            DIM_AFTER_MS / 1000, lastBrightness);
+      step(SCREEN_OFF_AFTER_MS - DIM_AFTER_MS);
+      CHECK(screenAsleep, "screen didn't switch off after %d minutes", SCREEN_OFF_AFTER_MS / 60000);
+  } },
+
+  { "waking_touch_doesnt_press_anything", [] {
+      armed();
+      step(SCREEN_OFF_AFTER_MS + 1000);
+      CHECK(screenAsleep, "screen not off");
+      tap(START_X, START_Y);
+      CHECK(!screenAsleep && lastBrightness == settings.brightness, "touch didn't wake the screen fully");
+      CHECK(!motor::busy(), "the touch that woke the screen also started the motor");
+      tap(START_X, START_Y);
+      CHECK(motor::busy(), "the next tap after waking didn't work");
+  } },
+
+  { "dimmed_screen_still_works", [] {
+      armed();
+      step(DIM_AFTER_MS + 1000);
+      CHECK(lastBrightness == DIM_BRIGHTNESS, "not dimmed");
+      tap(START_X, START_Y);
+      CHECK(motor::busy(), "a tap on the dimmed (but visible) screen should work");
+      CHECK(lastBrightness == settings.brightness, "brightness not restored by the tap");
+  } },
+
+  { "never_dims_while_running_or_paused", [] {
+      armed();
+      settings.autoStopS = 600;
+      tap(START_X, START_Y);
+      step(DIM_AFTER_MS * 3);
+      CHECK(motor::busy() && lastBrightness == settings.brightness && !screenAsleep, "dimmed while grinding");
+      tap(START_X, START_Y);                   // pause
+      step(SCREEN_OFF_AFTER_MS + 1000);
+      CHECK(motor::isPaused() && lastBrightness == settings.brightness && !screenAsleep, "dimmed or off while paused");
+  } },
+
+  { "start_switch_or_button_wakes_screen", [] {
+      armed();
+      step(SCREEN_OFF_AFTER_MS + 1000);
+      CHECK(screenAsleep, "screen not off");
+      lv_display_trigger_activity(nullptr);    // what the sketch does on a switch or button change
+      step(100);
+      CHECK(!screenAsleep && lastBrightness == settings.brightness, "external activity didn't wake the screen");
+  } },
+
   // ---- jam clear defaults ------------------------------------------------------
   { "jam_defaults", [] {
       CHECK(settings.jamPowerPct == 100 && settings.jamRevDs == 2 && settings.jamFwdDs == 2 && settings.jamCycles == 5,
@@ -988,14 +1096,8 @@ static std::vector<Test> tests = {
   } },
 
   { "saved_v3_settings_get_new_jam_defaults", [] {
-      auto saveV3 = [](const Settings& s) {
-        Preferences p;
-        p.begin("grinder", false);
-        p.putUShort("ver", 3);
-        p.putBytes("s", &s, sizeof s);
-        p.end();
-      };
-      Settings old = settings;                  // a board saved by v1.2.1: old jam defaults, some custom values
+      auto saveV3 = [](const OldSettings& s) { saveOld(3, s); };
+      OldSettings old = oldDefaults();          // a board saved by v1.2.1: old jam defaults, some custom values
       old.jamPowerPct = 40; old.jamRevDs = 5; old.jamFwdDs = 5; old.jamCycles = 3;
       old.accentHue = 30; old.minPowerPct = 22; old.invertDir = 1;
       saveV3(old);
@@ -1005,7 +1107,7 @@ static std::vector<Test> tests = {
       CHECK(settings.accentHue == 30 && settings.minPowerPct == 22 && settings.invertDir == 1, "other saved settings were lost");
       Preferences p;
       p.begin("grinder", true);
-      CHECK(p.getUShort("ver", 0) == 4, "migrated settings weren't saved as v4");
+      CHECK(p.getUShort("ver", 0) == 5, "migrated settings weren't saved as v5");
       p.end();
 
       old.jamPowerPct = 70; old.jamCycles = 4;  // hand-tuned values must survive
@@ -1184,11 +1286,11 @@ static std::vector<Test> tests = {
   { "grind_page_shows_only_mode_settings", [] {
       armed();
       CHECK(openGroup("Grind"), "can't open Grind");
-      CHECK(!has("Run time") && !has("Pulse on") && !has("Pulses"), "Manual: mode-specific rows showing");
+      CHECK(!has("Run time"), "Manual: Run time showing");
       openRow("Mode"); tapText("Timed");
-      CHECK(screen() == "page" && has("Run time") && !has("Pulse on"), "Timed: expected only Run time");
-      openRow("Mode"); tapText("Pulse");
-      CHECK(has("Pulse on") && has("Pulse off") && has("Pulses") && !has("Run time"), "Pulse: expected only pulse rows");
+      CHECK(screen() == "page" && has("Run time"), "Timed: expected Run time");
+      openRow("Mode"); tapText("Manual");
+      CHECK(screen() == "page" && !has("Run time"), "Manual again: Run time still showing");
   } },
 
   { "mode_pill_easy_to_hit", [] {
@@ -1196,10 +1298,218 @@ static std::vector<Test> tests = {
       tap(120, PILL_Y - 20);                   // above the pill
       CHECK(settings.mode == MODE_TIMED, "tap just above the pill missed");
       tap(66, PILL_Y);                          // left of the pill
-      CHECK(settings.mode == MODE_PULSE, "tap just left of the pill missed");
+      CHECK(settings.mode == MODE_MANUAL, "tap just left of the pill missed");
       tap(120, PILL_Y + 8);
-      CHECK(settings.mode == MODE_MANUAL, "tap on the pill's lower edge missed");
+      CHECK(settings.mode == MODE_TIMED, "tap on the pill's lower edge missed");
       CHECK(screen() == "home", "a pill tap opened the editor");
+  } },
+
+  // ---- experimental: grind profiles ---------------------------------------------
+  { "pulse_mode_is_gone", [] {
+      armed();
+      for (int i = 0; i < 4; i++) { tap(120, PILL_Y); CHECK(!has("PULSE") && !has("PROFILE"), "pill offered a third mode"); }
+      openSettings();
+      openRow("Mode");
+      CHECK(has("Manual") && has("Timed") && !has("Pulse") && !has("Profile"), "mode list should be Manual and Timed only");
+  } },
+
+  { "experimental_off_hides_profile_steps", [] {
+      armed();
+      CHECK(settings.experimental == 0, "experimental should default to off");
+      CHECK(openGroup("Experimental"), "no Experimental page");
+      CHECK(has("Experimental") && has("Off"), "no Experimental checkbox showing Off");
+      CHECK(!has("Step 1") && !has("Step 5"), "profile steps showing with experimental off");
+  } },
+
+  { "experimental_on_shows_steps_and_profile_mode", [] {
+      armed();
+      CHECK(openRow("Experimental") && settings.experimental == 1, "tapping Experimental didn't switch it on");
+      CHECK(screen() == "page" && has("On"), "toggle should stay on the page and read On");
+      CHECK(scrollTo("Step 1") && has("30% 10.0 s"), "Step 1 should read 30%% 10.0 s");
+      CHECK(scrollTo("Step 5") && has("100% 3.0 s"), "Step 5 should read 100%% 3.0 s");
+      CHECK(openRow("Mode") && has("Manual") && has("Timed") && has("Profile"), "Profile not in the mode list");
+      tapText("Profile");
+      CHECK(settings.mode == MODE_PROFILE && screen() == "page", "choosing Profile failed");
+      goHomeOrFail("after picking Profile");
+      CHECK(has("PROFILE") && has("48.0") && has("5 STEPS"), "home should show PROFILE, 48.0 and 5 STEPS");
+  } },
+
+  { "experimental_off_falls_back_to_manual", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      CHECK(openRow("Experimental") && settings.experimental == 0, "didn't switch off");
+      CHECK(settings.mode == MODE_MANUAL, "mode stayed Profile with experimental off (%d)", settings.mode);
+      CHECK(!has("Step 1"), "steps still showing after switching off");
+      goHomeOrFail("after switching off");
+      CHECK(has("MANUAL"), "home pill not back to MANUAL");
+  } },
+
+  { "profile_runs_each_step_in_turn", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      CHECK(motor::phase() == PH_PROFILE, "start didn't run the profile");
+      // Default profile: 30% 10 s, 50% 5 s, 70% 10 s, 40% 20 s, 100% 3 s. Check the middle of each step.
+      const int pct[] = { 30, 50, 70, 40, 100 };
+      const int mid[] = { 5000, 12500, 20000, 35000, 46500 };
+      const uint32_t t0 = fakeMs - motor::elapsedMs();   // when the run started
+      for (int i = 0; i < 5; i++) {
+        step(t0 + mid[i] - fakeMs);
+        char want[16]; snprintf(want, sizeof want, "STEP %d/5", i + 1);
+        char spd[8];   snprintf(spd, sizeof spd, "%d%%", pct[i]);
+        CHECK(motor::step() == i + 1 && has(want), "t=%d: expected %s (step %d)", mid[i], want, motor::step());
+        CHECK(abs(motor::outputPct() - dialOut(pct[i])) <= 1, "step %d output %d%%, expected %d%%", i + 1, motor::outputPct(), dialOut(pct[i]));
+        CHECK(has(spd), "ring label should show %s", spd);
+      }
+      step(t0 + 48600 - fakeMs);
+      CHECK(!motor::busy() && has("DONE"), "profile didn't finish after 48 s");
+  } },
+
+  { "profile_countdown_shows_remaining_time", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      step(10000 - motor::elapsedMs());         // 10 s in: 38 s to go
+      const int rem = (int)motor::remainingMs();
+      CHECK(abs(rem - 38000) < 200, "remaining %d ms, expected ~38000", rem);
+      CHECK(has("38.0") || has("38.1"), "readout doesn't show ~38 s remaining");
+  } },
+
+  { "profile_skips_steps_with_no_time", [] {
+      armed();
+      settings.step2Ds = 0; settings.step4Ds = 0;   // 30% 10 s, 70% 10 s, 100% 3 s
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      CHECK(has("23.0") && has("3 STEPS"), "idle readout should be 23.0 and 3 STEPS");
+      tap(START_X, START_Y);
+      step(12000);
+      CHECK(motor::step() == 2 && motor::steps() == 3 && has("STEP 2/3"), "second used step should read 2/3");
+      CHECK(abs(motor::outputPct() - dialOut(70)) <= 1, "skipped step's speed used (%d%%)", motor::outputPct());
+      step(12000);
+      CHECK(!motor::busy(), "profile ran past its 23 s");
+  } },
+
+  { "profile_zero_speed_step_rests_the_motor", [] {
+      armed();
+      settings.step2Pct = 0;                    // 50% -> 0% for 5 s
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      step(12000);
+      CHECK(motor::busy() && motor::step() == 2 && motor::outputPct() == 0, "0%% step should rest the motor (%d%%)", motor::outputPct());
+      step(5000);
+      CHECK(motor::step() == 3 && motor::outputPct() > 0, "motor didn't start again after the rest");
+  } },
+
+  { "profile_pause_keeps_step_and_time", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      step(12000);                              // in step 2
+      tap(START_X, START_Y);                    // pause
+      const uint32_t r1 = motor::remainingMs();
+      step(30000);
+      CHECK(motor::isPaused() && motor::remainingMs() == r1 && motor::step() == 2, "pause didn't hold step 2 and the time");
+      CHECK(has("PAUSED") && has("STEP 2/5"), "paused readout wrong");
+      tap(START_X, START_Y);                    // resume
+      step(2000);
+      CHECK(motor::step() == 2 && motor::outputPct() > 0, "resume didn't carry on with step 2");
+      step(r1 - 2000 + 600);
+      CHECK(!motor::busy() && has("DONE"), "profile didn't finish after resume");
+  } },
+
+  { "jam_mid_profile_returns_to_the_paused_step", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      step(21000);                              // step 3
+      tap(JAM_X, JAM_Y);
+      CHECK(motor::isJamClear() && has("CYCLE"), "jam didn't start mid-profile");
+      for (int i = 0; i < 2000 && motor::isJamClear(); i++) step(5);
+      step(200);
+      CHECK(motor::isPaused() && motor::step() == 3 && motor::steps() == 5, "after the jam: paused %d step %d/%d",
+            motor::isPaused(), motor::step(), motor::steps());
+      CHECK(has("STEP 3/5"), "readout after the jam should be STEP 3/5");
+      tap(START_X, START_Y);
+      step(1000);
+      CHECK(motor::phase() == PH_PROFILE && abs(motor::outputPct() - dialOut(70)) <= 1, "didn't resume step 3 at 70%%");
+  } },
+
+  { "profile_ring_follows_steps_and_cant_be_dragged", [] {
+      armed();
+      settings.speedPct = 60;
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      CHECK(has("30%"), "idle ring should show step 1's 30%%");
+      arcDrag(102, 200, 330, 20);
+      CHECK(settings.speedPct == 60 && has("30%"), "ring drag changed the speed in Profile mode (%d, %s)", settings.speedPct, screen().c_str());
+      tap(START_X, START_Y);
+      step(21000);
+      CHECK(has("70%"), "ring label should follow step 3 (70%%)");
+      motor::stop();
+      step(300);
+      tap(120, PILL_Y);                         // Profile -> Manual
+      CHECK(settings.mode == MODE_MANUAL && has("60%"), "back in Manual the ring should show the dial's 60%%");
+      arcDrag(102, 300, 330, 10);
+      CHECK(settings.speedPct != 60, "ring stopped working in Manual");
+  } },
+
+  { "profile_step_editor_goes_speed_then_time", [] {
+      armed();
+      CHECK(openRow("Experimental"), "no Experimental row");
+      CHECK(openRow("Step 2"), "no Step 2 row");
+      CHECK(screen() == "editor" && has("STEP 2 SPEED") && has(LV_SYMBOL_RIGHT), "speed editor with a next button expected");
+      tap(160, 172); tap(160, 172);            // 50 -> 52
+      tap(120, 212);                            // next
+      CHECK(screen() == "editor" && has("STEP 2 TIME") && has(LV_SYMBOL_OK), "time editor expected after next");
+      CHECK(settings.step2Pct == 52, "speed not saved on next (%d)", settings.step2Pct);
+      tap(80, 172);                             // 5.0 -> 4.9
+      tap(120, 212);
+      CHECK(screen() == "page" && settings.step2Ds == 49, "time not saved / not back on the page (%d)", settings.step2Ds);
+      CHECK(has("52% 4.9 s"), "row value not updated");
+  } },
+
+  { "profile_step_double_tap_next_doesnt_skip_time", [] {
+      armed();
+      openRow("Experimental");
+      openRow("Step 3");
+      for (int i = 0; i < 2; i++) { tx = 120; ty = 212; tdown = true; step(50); tdown = false; step(90); }
+      step(400);
+      CHECK(screen() == "editor" && has("STEP 3 TIME"), "double tap on next skipped past the time editor");
+  } },
+
+  { "profile_step_time_can_be_switched_off", [] {
+      armed();
+      openRow("Experimental");
+      openRow("Step 4");
+      tap(120, 212);                            // keep the speed
+      tap(80, 172, 9000);                       // hold minus down to 0
+      CHECK(has("0.0") && has("STEP OFF"), "time 0 should read STEP OFF");
+      tap(120, 212);
+      CHECK(settings.step4Ds == 0 && has("Off"), "step 4 not switched off");
+      openRow("Step 1");
+      tap(120, 212);
+      tap(80, 172, 9000);
+      CHECK(has("0.1") && !has("STEP OFF"), "step 1 must keep a time, so a profile is never empty");
+  } },
+
+  { "saved_v4_settings_keep_values_and_drop_pulse", [] {
+      OldSettings old = oldDefaults();          // a board on v1.3.0 left in Pulse mode
+      old.mode = 2; old.speedPct = 44; old.timedDs = 250; old.accentHue = 300; old.jamCycles = 7; old.escMidUs = 1510;
+      saveOld(4, old);
+      settingsLoad();
+      CHECK(settings.mode == MODE_MANUAL, "Pulse should come back as Manual (%d)", settings.mode);
+      CHECK(settings.speedPct == 44 && settings.timedDs == 250 && settings.accentHue == 300 && settings.jamCycles == 7 &&
+            settings.escMidUs == 1510, "saved values lost in the v4 -> v5 move");
+      CHECK(settings.experimental == 0 && settings.step1Pct == 30 && settings.step5Ds == 30, "new settings not on their defaults");
+      old.mode = MODE_TIMED;
+      saveOld(4, old);
+      settingsLoad();
+      CHECK(settings.mode == MODE_TIMED, "Timed mode not kept");
   } },
 };
 
@@ -1207,7 +1517,7 @@ static std::vector<Test> tests = {
 static int runOne(const Test& t) {
   lv_init();
   lv_tick_set_cb(millis);
-  lv_display_t* disp = lv_display_create(240, 240);
+  lv_display_t* disp = lv_display_create(LCD_W, LCD_H);
   lv_display_set_flush_cb(disp, flushCb);
   lv_display_set_buffers(disp, drawBuf, nullptr, sizeof(drawBuf), LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_indev_t* indev = lv_indev_create();
@@ -1216,6 +1526,7 @@ static int runOne(const Test& t) {
   settingsLoad();
   motor::begin();
   uiBegin();
+  displaySetBrightness(settings.brightness);   // as setup() does after the first frame
   step(20);
   t.fn();
   return fails;
@@ -1231,6 +1542,7 @@ int main(int argc, char** argv) {
     monkeyNames.push_back("monkey_seed_" + std::to_string(sd));
     tests.push_back({ monkeyNames.back().c_str(), [sd, actions] { monkey(sd, actions); } });
   }
+  printf("Board: %s (%d px)\n\n", BOARD_NAME, LCD_W);
   int passed = 0, failed = 0;
   for (auto& t : tests) {
     if (argc > 1 && strcmp(argv[1], t.name) != 0) continue;

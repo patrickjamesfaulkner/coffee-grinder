@@ -14,7 +14,9 @@ static uint32_t jamLeadInMs = JAM_PAUSE_MS;
 static uint32_t armStart, runStart, phaseStart, lastUpdate, jamStart;
 static MotorPhase pausedPhase = PH_RUN;   // what a paused grind resumes into
 static uint32_t pausedAt, pausedPhaseStart;
-static int curStep = 0, totalSteps = 0;
+static int curStep = 0, totalSteps = 0;   // the grind's profile steps
+static int jamStep = 0, jamSteps = 0;     // jam clear cycles (kept apart: a paused profile resumes after)
+static int profIdx = 0;             // profile step under way (settings index)
 static float out = 0.0f;            // actual signed output, -1..1
 static int lastUs = -1;
 static bool runInvert = false;      // direction latched at the start of each run
@@ -54,12 +56,28 @@ static float capFrac(int pct) {
 }
 
 // Dial 0% = off; 1-100% spans Min power to Max power, so the lowest setting
-// still has enough power to get the motor turning.
-static float speedFrac() {
-  if (settings.speedPct <= 0) return 0.0f;
+// still has enough power to get the motor turning. Profile steps use the same scale.
+static float speedFrac(int pct) {
+  if (pct <= 0) return 0.0f;
   const float hi = settings.maxPowerPct;
   const float lo = min((float)settings.minPowerPct, hi);
-  return (lo + (hi - lo) * (settings.speedPct - 1) / 99.0f) / 100.0f;
+  return (lo + (hi - lo) * (pct - 1) / 99.0f) / 100.0f;
+}
+
+// Profile: run time at which step i ends (unused steps take no time)
+static uint32_t profileEndMs(int i) {
+  uint32_t ms = 0;
+  for (int k = 0; k <= i; k++) ms += (uint32_t)profileDs(k) * 100;
+  return ms;
+}
+
+// Move on to whichever step the run clock is in; false once the last one is over
+static bool profileAdvance(uint32_t el) {
+  while (profIdx < PROFILE_STEPS && el >= profileEndMs(profIdx)) profIdx++;
+  if (profIdx >= PROFILE_STEPS) return false;
+  curStep = 0;
+  for (int k = 0; k <= profIdx; k++) curStep += profileDs(k) > 0;
+  return true;
 }
 
 static void enter(MotorPhase p) {
@@ -86,17 +104,18 @@ void motor::start() {
   jam = false;
   runStart = millis();
   stopReason = STOP_NONE;
-  if (mode == MODE_PULSE) {
-    curStep = 1;
-    totalSteps = settings.pulseCount;
-    enter(PH_PULSE_ON);
+  if (mode == MODE_PROFILE) {
+    profIdx = 0;
+    totalSteps = profileStepCount();
+    profileAdvance(0);
+    enter(PH_PROFILE);
   } else {
     curStep = totalSteps = 0;
     enter(PH_RUN);
   }
 }
 
-static bool grinding() { return ph == PH_RUN || ph == PH_PULSE_ON || ph == PH_PULSE_OFF; }
+static bool grinding() { return ph == PH_RUN || ph == PH_PROFILE; }
 
 void motor::pause() {
   if (!grinding()) return;
@@ -124,13 +143,15 @@ void motor::startJamClear(bool hold) {
   if (!fromGrind) {
     runInvert = settings.invertDir;
     runStart = millis();
+    mode = settings.mode;      // what the home screen shows underneath the jam clear
+    profIdx = 0;
   }
   jam = true;
   jamHold = hold;
   jamStart = millis();
   stopReason = STOP_NONE;
-  curStep = 1;
-  totalSteps = hold ? 0 : settings.jamCycles;
+  jamStep = 1;
+  jamSteps = hold ? 0 : settings.jamCycles;
   // Always start from neutral, longer if the burrs may still be spinning
   jamLeadIn = true;
   jamLeadInMs = fromGrind ? JAM_LEADIN_MS : JAM_PAUSE_MS;
@@ -183,18 +204,8 @@ void motor::update() {
       break;
     }
 
-    case PH_PULSE_ON:
-      if (inPhase >= (uint32_t)settings.pulseOnDs * 100) {
-        if (curStep >= totalSteps) stop(STOP_DONE);
-        else enter(PH_PULSE_OFF);
-      }
-      break;
-
-    case PH_PULSE_OFF:
-      if (inPhase >= (uint32_t)settings.pulseOffDs * 100) {
-        curStep++;
-        enter(PH_PULSE_ON);
-      }
+    case PH_PROFILE:
+      if (!profileAdvance(now - runStart)) stop(STOP_DONE);
       break;
 
     case PH_JAM_REV:
@@ -218,10 +229,10 @@ void motor::update() {
           startJamCycle();
         } else if (jamNextFwd) {
           enter(PH_JAM_FWD);
-        } else if (!jamHold && curStep >= totalSteps) {
+        } else if (!jamHold && jamStep >= jamSteps) {
           finishJam(STOP_DONE);
         } else {
-          curStep++;
+          jamStep++;
           startJamCycle();
         }
       }
@@ -237,8 +248,8 @@ void motor::update() {
   float target = 0.0f;
   float rampMs = FAST_RAMP_MS;
   switch (ph) {
-    case PH_RUN:      target = speedFrac(); rampMs = settings.rampDs * 100.0f; break;
-    case PH_PULSE_ON: target = speedFrac(); break;
+    case PH_RUN:      target = speedFrac(settings.speedPct); rampMs = settings.rampDs * 100.0f; break;
+    case PH_PROFILE:  target = speedFrac(profilePct(profIdx)); rampMs = settings.rampDs * 100.0f; break;
     case PH_JAM_FWD:  target = capFrac(settings.jamPowerPct); break;
     case PH_JAM_REV:  target = -capFrac(settings.jamPowerPct); break;
     default:          target = 0.0f; break;
@@ -277,13 +288,14 @@ uint32_t motor::elapsedMs() {
   const bool frozen = ph == PH_PAUSED || (jam && jamFromPause);   // a paused grind's clock stops
   return (frozen ? pausedAt : millis()) - runStart;
 }
-int motor::step()              { return curStep; }
-int motor::steps()             { return totalSteps; }
+int motor::step()              { return jam ? jamStep : curStep; }
+int motor::steps()             { return jam ? jamSteps : totalSteps; }
+int motor::profileStep()       { return profIdx < PROFILE_STEPS ? profIdx : PROFILE_STEPS - 1; }
 int motor::outputPct()         { return (int)lroundf(out * 100.0f); }
 int motor::pulseUs()           { return lastUs; }
 
 uint32_t motor::remainingMs() {
-  uint32_t total = (uint32_t)settings.timedDs * 100;
+  const uint32_t total = (mode == MODE_PROFILE) ? profileTotalMs() : (uint32_t)settings.timedDs * 100;
   uint32_t el = elapsedMs();
   return el >= total ? 0 : total - el;
 }
