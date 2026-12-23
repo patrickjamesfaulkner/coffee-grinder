@@ -20,6 +20,8 @@ static int profIdx = 0;             // profile step under way (settings index)
 static float out = 0.0f;            // actual signed output, -1..1
 static int lastUs = -1;
 static bool runInvert = false;      // direction latched at the start of each run
+static bool coasting = false;       // ramping out after a grind stopped or paused
+static float coastPerMs = 0.0f;     // output drop per ms while coasting
 static StopReason stopReason = STOP_NONE;
 
 // ---------------------------------------------------------------------------
@@ -85,6 +87,25 @@ static void enter(MotorPhase p) {
   phaseStart = millis();
 }
 
+// Soft stop: ramp the output out over SOFT_STOP_MS rather than cutting to
+// neutral. A new run or a jam burst takes over from wherever it has got to.
+static void beginCoast() {
+  if (out == 0.0f || SOFT_STOP_MS <= 0) {
+    coasting = false;
+    out = 0.0f;
+    writeUs(settings.escMidUs);
+    return;
+  }
+  if (!coasting) coastPerMs = fabsf(out) / SOFT_STOP_MS;   // a ramp-out under way keeps its pace
+  coasting = true;
+}
+
+static void cutToNeutral() {
+  coasting = false;
+  out = 0.0f;
+  writeUs(settings.escMidUs);
+}
+
 static void startJamCycle() {
   if (settings.jamReverse) enter(PH_JAM_REV);
   else enter(PH_JAM_FWD);
@@ -123,8 +144,7 @@ void motor::pause() {
   pausedAt = millis();
   pausedPhaseStart = phaseStart;
   ph = PH_PAUSED;
-  out = 0.0f;
-  writeUs(settings.escMidUs);
+  beginCoast();
 }
 
 void motor::resume() {
@@ -139,6 +159,7 @@ void motor::startJamClear(bool hold) {
   if (ph == PH_ARMING || jam) return;
   const bool fromGrind = grinding() || ph == PH_PAUSED;
   if (grinding()) pause();
+  cutToNeutral();            // something's stuck: let go now rather than ramping out
   jamFromPause = fromGrind;
   if (!fromGrind) {
     runInvert = settings.invertDir;
@@ -161,8 +182,7 @@ void motor::startJamClear(bool hold) {
 static void finishJam(StopReason reason) {
   const bool backToPause = jamFromPause;
   jam = jamHold = jamFromPause = jamLeadIn = false;
-  out = 0.0f;
-  writeUs(settings.escMidUs);
+  cutToNeutral();
   if (backToPause) {
     ph = PH_PAUSED;          // the grind waits for resume or stop
   } else {
@@ -175,15 +195,19 @@ void motor::endJamClear() {
   if (jam) finishJam(STOP_DONE);
 }
 
-void motor::stop(StopReason reason) {
+static void stopAll(StopReason reason, bool soft) {
   if (ph == PH_ARMING) return;          // already at neutral, keep arming
-  bool wasBusy = (ph != PH_IDLE);
+  const bool wasBusy = (ph != PH_IDLE);
   ph = PH_IDLE;
   jam = jamHold = jamFromPause = jamLeadIn = false;
-  out = 0.0f;
-  writeUs(settings.escMidUs);           // straight to neutral: the ESC brakes
+  if (soft) beginCoast();               // then neutral: the ESC brakes
+  else cutToNeutral();
   if (wasBusy) stopReason = reason;
 }
+
+// A grind (or a paused one still ramping out) stops softly; jam bursts stop sharply
+void motor::stop(StopReason reason) { stopAll(reason, grinding() || ph == PH_PAUSED || ph == PH_IDLE); }
+void motor::stopNow(StopReason reason) { stopAll(reason, false); }
 
 void motor::update() {
   const uint32_t now = millis();
@@ -256,7 +280,16 @@ void motor::update() {
   }
 
   // 3. Slew: ramp up gently, slow down immediately, and always pass through
-  //    neutral on a direction change.
+  //    neutral on a direction change. A soft stop ramps out until something
+  //    asks for output again.
+  if (coasting && target == 0.0f) {
+    const float d = coastPerMs * dt;
+    out = (fabsf(out) <= d) ? 0.0f : (out > 0 ? out - d : out + d);
+    if (out == 0.0f) coasting = false;
+    writeUs(fracToUs(out));
+    return;
+  }
+  coasting = false;
   if (target == 0.0f || (out != 0.0f && (target > 0) != (out > 0))) {
     out = 0.0f;
   }

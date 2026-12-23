@@ -26,11 +26,12 @@ The layout is designed at 240 px and scaled to the screen, so both boards look a
 - **Grind profiles (experimental)**: switch on *Settings → Experimental* to add a third mode, **Profile**. It runs up to five steps in turn, each a speed for a time. The default is 30% for 10 s, 50% for 5 s, 70% for 10 s, 40% for 20 s, then 100% for 3 s.
 - **Jam clear**: short reverse and forward bursts at a set power. Can be set to forward-only.
 - **Soft start**: ramps up instead of slamming on. This keeps the start-up surge from tripping the supply.
+- **Soft stop**: pausing, stopping and the end of a run ramp the motor out over 0.25 s instead of cutting it dead.
 - **Speed floor:** 0% is off, and 1% already starts at *Min power* (default 15%), so the motor never sits there humming without turning.
 - **Reverse motor** toggle, in case your grinder needs to run the other way.
 - **Settings grouped into pages** (Grind, Motor, Jam clear, Display, ESC signal, Experimental, System), each with a one-line hint of what's inside.
 - **Any accent colour** (picked from a colour ring) and **brightness**.
-- **Hardware STOP**: the board's BOOT button always stops the motor.
+- **Hardware STOP**: the board's BOOT button (and the AMOLED board's PWR button) always stops the motor, straight away with no soft stop.
 - **Optional start switch**, e.g. a portafilter microswitch, set to *Toggle* or *Hold to run*.
 - Settings are saved to flash and survive power cycles.
 
@@ -248,7 +249,9 @@ If you want true constant-RPM control or a watts readout, it needs a sensor. Tha
 ## Safety design
 
 - At power-up the firmware sends neutral for 3 s. The ESC's safe-start needs that before it will arm, so **the motor never starts by itself at power-on.**
-- **Stop sends neutral immediately**, and the ESC brakes.
+- **Stopping:** stop, pause and the end of a timed, profile or auto-stopped run ramp the output down to neutral over 0.25 s (`SOFT_STOP_MS`), then the ESC brakes.
+  - The BOOT and PWR buttons are emergency stops: they send neutral immediately.
+  - Jam clearing stops sharply too, and starting a jam clear mid-grind lets go at once rather than pushing on into the jam.
 - A **watchdog** resets the chip if the firmware ever stalls for 3 s. With no signal, the ESC's failsafe stops the motor.
 - Speeding up is ramped, and direction changes always pass through neutral with a pause.
 - **Screen saving:** AMOLED screens can burn in if a static picture is left on for hours.
@@ -283,6 +286,7 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
   - races during screen changes
   - the motor starting from the external switch while a finger is on the screen
   - pause and resume (frozen timers, auto-stop, soft restart) and the jam button (tap, hold, slide off, 30 s cap, mid-grind)
+  - soft stop: stop, pause, and the end of timed and profile runs ramp out; BOOT/PWR and jam clearing cut straight to neutral; resuming or restarting part-way through a ramp-out carries on smoothly
   - grind profiles: hidden until Experimental is on, each step's speed and timing, skipped and 0% steps, pause and jam mid-profile, the speed-then-time step editor, and moving settings saved by older firmware
   - screen saving (dim, switch off, a waking touch doesn't press anything, never while running)
 - **Monkey test:** thousands of random taps, drags, long presses, double-taps and start-switch events across all screens. Every 5 ms it checks that:
@@ -290,6 +294,7 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
   - output never exceeds Max power
   - LVGL's memory use stays under 75% of its pool (on the board without PSRAM)
   - soft start is respected
+  - after a pause or stop the output only ramps down, and reaches neutral within the soft stop time
   - the ESC pulse stays in range
   - nothing runs while the ESC is arming
   - a running motor is always shown on the home screen
@@ -313,6 +318,7 @@ Each board has its own section in `config.h`.
 | `LCD_QSPI_HZ` (AMOLED) | Try `80000000` for faster full-screen redraws |
 | `DIM_AFTER_MS`, `DIM_BRIGHTNESS`, `SCREEN_OFF_AFTER_MS` | Screen saving timings |
 | `ESC_ARM_MS` | ESC needs longer at neutral to arm |
+| `SOFT_STOP_MS` | Length of the ramp-out when a grind pauses, stops or finishes (default 250 ms; 0 cuts straight to neutral) |
 | `PIN_ESC_SIGNAL`, `PIN_EXT_SWITCH` | Using different pins |
 
 ## Files

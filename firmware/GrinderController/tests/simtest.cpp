@@ -251,7 +251,8 @@ static void monkey(uint32_t seed, int actions) {
   rng = seed * 2654435761u + 1;
   armed();
   int lastOut = 0, busyOffHome = 0, tick = 0;
-  bool reported = false;
+  bool reported = false, wasOff = true;
+  uint32_t offSince = 0;
   stepHook = [&] {
     if (reported) return;
     const int out = motor::outputPct();
@@ -270,7 +271,16 @@ static void monkey(uint32_t seed, int actions) {
     const int us = motor::pulseUs();
     if (us < 800 || us > 2200) { CHECK(false, "seed %u: pulse %d us out of range", seed, us); reported = true; }
     if (!motor::armed() && motor::outputPct() != 0) { CHECK(false, "seed %u: output while arming", seed); reported = true; }
-    if (motor::isPaused() && motor::outputPct() != 0) { CHECK(false, "seed %u t=%u: output %d%% while paused", seed, fakeMs, motor::outputPct()); reported = true; }
+    // Paused or stopped: the output may only ramp out, and is at neutral within the soft stop time
+    const bool off = motor::isPaused() || !motor::busy();
+    if (off && !wasOff) offSince = fakeMs;
+    if (off && out != 0 && fakeMs - offSince > SOFT_STOP_MS + 10) {
+      CHECK(false, "seed %u t=%u: still %d%% output %u ms after a pause/stop", seed, fakeMs, out, fakeMs - offSince); reported = true;
+    }
+    if (off && wasOff && abs(out) > abs(lastOut)) {
+      CHECK(false, "seed %u t=%u: output rose while paused/stopped (%d -> %d)", seed, fakeMs, lastOut, out); reported = true;
+    }
+    wasOff = off;
     lastOut = out;
     if (++tick % 20 == 0) {
       busyOffHome = (motor::busy() && screen() != "home") ? busyOffHome + 1 : 0;
@@ -1510,6 +1520,102 @@ static std::vector<Test> tests = {
       saveOld(4, old);
       settingsLoad();
       CHECK(settings.mode == MODE_TIMED, "Timed mode not kept");
+  } },
+
+  // ---- soft stop ----------------------------------------------------------------
+  { "soft_stop_on_stop_button", [] {
+      armed();
+      tap(START_X, START_Y);
+      step(3000);
+      const int full = motor::outputPct();
+      tx = STOP_X; ty = STOP_Y; tdown = true; step(80); tdown = false;
+      while (motor::busy() && fakeMs < 60000) step(5);
+      CHECK(!motor::busy(), "stop button didn't stop");
+      const uint32_t ts = fakeMs;
+      CHECK(motor::outputPct() > full / 2, "output cut at stop (%d%% from %d%%)", motor::outputPct(), full);
+      int prev = motor::outputPct(), at125 = -1;
+      while (fakeMs - ts < 300) {
+        step(5);
+        CHECK(motor::outputPct() <= prev, "output rose during the ramp-out (%d -> %d)", prev, motor::outputPct());
+        prev = motor::outputPct();
+        if (at125 < 0 && fakeMs - ts >= 125) at125 = prev;
+      }
+      CHECK(at125 > full / 4 && at125 < full * 3 / 4, "half way through the 0.25 s ramp-out the output was %d%% of %d%%", at125, full);
+      CHECK(motor::outputPct() == 0 && motor::pulseUs() == settings.escMidUs, "not at neutral after the ramp-out");
+  } },
+
+  { "soft_stop_on_pause", [] {
+      armed();
+      tap(START_X, START_Y);
+      step(3000);
+      const int full = motor::outputPct();
+      motor::pause();
+      CHECK(motor::isPaused() && motor::outputPct() == full, "pause cut the output straight away (%d%%)", motor::outputPct());
+      step(120);
+      CHECK(motor::outputPct() > 0 && motor::outputPct() < full, "pause should be ramping out (%d%%)", motor::outputPct());
+      step(150);
+      CHECK(motor::outputPct() == 0, "pause didn't reach neutral in 0.25 s (%d%%)", motor::outputPct());
+  } },
+
+  { "soft_stop_at_end_of_timed_run", [] {
+      armed();
+      tap(120, PILL_Y);                        // Timed, 10 s
+      tap(START_X, START_Y);
+      while (motor::busy() && fakeMs < 60000) step(5);
+      CHECK(motor::outputPct() > 0, "timed run cut straight to neutral at the end");
+      step(SOFT_STOP_MS + 10);
+      CHECK(motor::outputPct() == 0 && has("DONE"), "timed run didn't ramp out to neutral and show DONE");
+  } },
+
+  { "soft_stop_at_end_of_profile", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      while (motor::busy() && fakeMs < 200000) step(5);
+      CHECK(motor::outputPct() > 50, "profile's 100%% last step cut straight to neutral (%d%%)", motor::outputPct());
+      step(SOFT_STOP_MS + 10);
+      CHECK(motor::outputPct() == 0, "profile didn't ramp out to neutral");
+  } },
+
+  { "hardware_stop_cuts_straight_to_neutral", [] {
+      armed();
+      tap(START_X, START_Y);
+      step(3000);
+      motor::stopNow(STOP_USER);               // BOOT / PWR button
+      CHECK(!motor::busy() && motor::outputPct() == 0 && motor::pulseUs() == settings.escMidUs, "BOOT/PWR stop wasn't immediate");
+      tap(START_X, START_Y);
+      step(3000);
+      motor::pause();
+      step(50);
+      motor::stopNow(STOP_USER);               // even part-way through a soft pause
+      CHECK(motor::outputPct() == 0, "BOOT/PWR during a ramp-out didn't cut to neutral");
+  } },
+
+  { "resume_or_restart_during_ramp_out_carries_on", [] {
+      armed();
+      tap(START_X, START_Y);
+      step(3000);
+      motor::pause();
+      step(100);
+      bool dropped = false;
+      motor::resume();
+      for (int i = 0; i < 100; i++) { step(5); dropped |= motor::outputPct() == 0; }
+      CHECK(!dropped && motor::outputPct() > 50, "resume part-way through the ramp-out dropped to neutral");
+      motor::stop();
+      step(100);
+      motor::start();
+      for (int i = 0; i < 100; i++) { step(5); dropped |= motor::outputPct() == 0; }
+      CHECK(!dropped && motor::outputPct() > 50, "a new start part-way through the ramp-out dropped to neutral");
+  } },
+
+  { "jam_clearing_still_stops_sharply", [] {
+      armed();
+      tap(JAM_X, JAM_Y);
+      for (int i = 0; i < 400 && motor::outputPct() == 0; i++) step(5);
+      CHECK(motor::outputPct() != 0, "no jam burst");
+      motor::stop();
+      CHECK(motor::outputPct() == 0, "stop during a jam burst should cut straight to neutral (%d%%)", motor::outputPct());
   } },
 };
 

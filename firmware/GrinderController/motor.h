@@ -29,7 +29,10 @@ namespace motor {
   void startJamClear(bool hold = false);
   void endJamClear();       // stop clearing now (a grind underneath stays paused)
 
-  void stop(StopReason reason = STOP_USER);   // stops everything, including a paused run
+  // Stops everything, including a paused run. A grind ramps out over SOFT_STOP_MS
+  // (as do pausing and a run finishing); jam clearing stops straight away.
+  void stop(StopReason reason = STOP_USER);
+  void stopNow(StopReason reason = STOP_USER);   // straight to neutral: the hardware stop buttons
 
   MotorPhase phase();
   bool armed();

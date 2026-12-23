@@ -122,9 +122,10 @@
 #define JAM_LEADIN_MS       500       // neutral pause before jam clearing starts from a grind
 #define JAM_HOLD_MAX_MS     30000     // holding the jam button clears for at most this long
 #define FAST_RAMP_MS        80        // ramp used for jam clearing
+#define SOFT_STOP_MS        250       // a grind ramps out over this long when paused, stopped or done (0 = cut)
 
 // Loop watchdog: if the firmware hangs, the chip resets, the ESC signal stops
 // and the ESC's own failsafe stops the motor.
 #define WATCHDOG_MS         3000
 
-#define FIRMWARE_VERSION    "1.4.0"
+#define FIRMWARE_VERSION    "1.4.1"
