@@ -16,7 +16,6 @@ A touchscreen speed controller for a coffee grinder: a round ESP32 touch display
   - **Grind profiles:** a Profiles menu and a Profile mode. Save up to 8 profiles of up to 10 steps, each a speed for a time, e.g. 30% for 10 s, 50% for 5 s, 70% for 10 s, 40% for 20 s, then 100% for 3 s. **Smooth steps** glides from one step's speed to the next.
   - **Purge:** a short full-power burst, forward or reverse, at the end of a timed or profile run to clear the chute.
   - **Runtime counter:** total motor time and number of grinds.
-  - **Secret feature.**
 - **Pause and resume**, with timers that freeze while paused.
 - **Jam clear button:** tap for one sequence, or hold to keep clearing. Mid-grind it pauses the grind first.
 - **Settings in grouped pages**, opened with ⚙ or a swipe up.
