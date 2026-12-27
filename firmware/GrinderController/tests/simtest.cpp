@@ -135,8 +135,9 @@ static std::string screen() {
   if (has(LV_SYMBOL_SETTINGS) || has(LV_SYMBOL_REFRESH)) return "home";   // gear hides while running; jam button doesn't
   if (has("ACCENT")) return "accent";
   if (has(LV_SYMBOL_MINUS)) return "editor";
-  if (has("Reset all settings\nto defaults?")) return "confirm";
-  if (has("MODE") || has("START SWITCH")) return "choice";
+  if (has("Cancel")) return "confirm";
+  if (has("thanks for grinding kitten")) return "splash";
+  if (has("MODE") || has("START SWITCH") || has("PURGE")) return "choice";   // (home is recognised first)
   if (has("Grind") && has("System")) return "settings";      // group list
   if (has(LV_SYMBOL_LEFT "  Back")) return "page";            // a settings page
   return "?";
@@ -180,8 +181,12 @@ static const float DIAL0 = 150, DIAL100 = 390;
 static const char* groupOf(const char* row) {
   static const char* map[][2] = {
     { "Mode", "Grind" }, { "Run time", "Grind" },
-    { "Experimental", "Experimental" }, { "Step 1", "Experimental" }, { "Step 2", "Experimental" },
-    { "Step 3", "Experimental" }, { "Step 4", "Experimental" }, { "Step 5", "Experimental" },
+    { "Profiles", "Experimental" },   // the switch; the Profiles group itself is reached with openGroup()
+    { "Smooth steps", "Experimental" }, { "Purge", "Experimental" }, { "Purge time", "Experimental" },
+    { "Runtime", "Experimental" }, { "Motor time", "Experimental" }, { "Grinds", "Experimental" },
+    { "Reset counter", "Experimental" }, { "Secret feature", "Experimental" },
+    { "Profile 1", "Profiles" }, { "Profile 2", "Profiles" }, { "Profile 3", "Profiles" },
+    { LV_SYMBOL_PLUS "  New profile", "Profiles" },
     { "Reverse motor", "Motor" }, { "Min power", "Motor" }, { "Max power", "Motor" }, { "Soft start", "Motor" },
     { "Auto-stop", "Motor" }, { "Start switch", "Motor" },
     { LV_SYMBOL_REFRESH "  Clear jam now", "Jam clear" }, { "Jam power", "Jam clear" }, { "Jam reverse", "Jam clear" },
@@ -221,12 +226,28 @@ static int dialOut(int pct) {
   const float hi = settings.maxPowerPct, lo = std::min((float)settings.minPowerPct, hi);
   return (int)lroundf(lo + (hi - lo) * (pct - 1) / 99.0f);
 }
-// Switch experimental options on through the menu and pick the Profile mode
+// Switch profiles on in Experimental
+static bool enableProfiles() { return openRow("Profiles") && settings.profilesOn; }
+// ...and pick the Profile mode, which runs the active profile
 static bool enableProfile() {
-  if (!openRow("Experimental")) return false;
-  if (!settings.experimental) return false;
+  if (!enableProfiles()) return false;
   if (!openRow("Mode") || !tapText("Profile")) return false;
   return settings.mode == MODE_PROFILE;
+}
+// Open a profile's page from the Profiles group (profiles must be on)
+static bool openProfilePage(int num) {
+  char name[16];
+  snprintf(name, sizeof name, "Profile %d", num);
+  char hdr[16];
+  snprintf(hdr, sizeof hdr, "PROFILE %d", num);
+  if (screen() == "page" && has(hdr)) return true;
+  return openRow(name) && screen() == "page" && has(hdr);
+}
+// Open step n (1-based) of the profile page on screen
+static bool openStep(int n) {
+  char label[12];
+  snprintf(label, sizeof label, "Step %d", n);
+  return scrollTo(label) && tapText(label) && screen() == "editor";
 }
 
 
@@ -245,6 +266,7 @@ static void goHomeOrFail(const char* when) {
     drag(40, 120, 200, 120);   // swipe right = back, on every screen
   }
   CHECK(screen() == "home", "couldn't get home (%s) stuck on %s", when, screen().c_str());
+  step(350);   // touches are ignored for 0.3 s after a screen change (here possibly the splash timing out)
 }
 
 static void monkey(uint32_t seed, int actions) {
@@ -253,7 +275,14 @@ static void monkey(uint32_t seed, int actions) {
   int lastOut = 0, busyOffHome = 0, tick = 0;
   bool reported = false, wasOff = true;
   uint32_t offSince = 0;
+  // Debugging aid: TRACE_FROM=<ms> prints each screen change from that simulated time on
+  static const uint32_t traceFrom = getenv("TRACE_FROM") ? (uint32_t)atoi(getenv("TRACE_FROM")) : 0xFFFFFFFF;
+  static std::string lastScr;
   stepHook = [&] {
+    if (fakeMs >= traceFrom) {
+      const std::string sc = screen();
+      if (sc != lastScr) { printf("    t=%u screen %s (busy %d, ph %d, tdown %d @%d,%d)\n", fakeMs, sc.c_str(), motor::busy(), motor::phase(), tdown, tx, ty); lastScr = sc; }
+    }
     if (reported) return;
     const int out = motor::outputPct();
     if ((out > 0 && lastOut < 0) || (out < 0 && lastOut > 0)) {
@@ -288,6 +317,9 @@ static void monkey(uint32_t seed, int actions) {
       Settings copy = settings;
       settingsSanitize();
       if (memcmp(&copy, &settings, sizeof(Settings)) != 0) { CHECK(false, "seed %u: a setting went out of range", seed); reported = true; }
+      ProfileStore pcopy = profiles;
+      profilesSanitize();
+      if (memcmp(&pcopy, &profiles, sizeof(ProfileStore)) != 0) { CHECK(false, "seed %u: a profile went out of range", seed); reported = true; }
     }
   };
 
@@ -314,7 +346,9 @@ static void monkey(uint32_t seed, int actions) {
     else if (k < 94) { if (motor::busy()) motor::stop(); else motor::start(); step(rr(50, 400)); }   // start switch / BOOT
     else if (k < 96) { rndPoint(&x, &y); for (int i = 0; i < 2; i++) { tx = x; ty = y; tdown = true; step(50); tdown = false; step(rr(60, 200)); } }
     else if (k < 98) {   // deep navigation: open any settings row directly
-      static const char* rows[] = { "Mode", "Reverse motor", "Run time", "Experimental", "Step 1", "Step 4",
+      static const char* rows[] = { "Mode", "Reverse motor", "Run time", "Profiles", "Profile 1", "Profile 2",
+        LV_SYMBOL_PLUS "  New profile", "Smooth steps", "Purge", "Purge time", "Runtime", "Reset counter",
+        "Secret feature",
         LV_SYMBOL_REFRESH "  Clear jam now", "Jam power", "Jam reverse", "Reverse time", "Forward time", "Jam cycles",
         "Max power", "Soft start", "Auto-stop", "Start switch", "Accent", "Brightness", "Min pulse", "Neutral",
         "Max pulse", "Deadband", "Reset settings", "Min power" };
@@ -326,7 +360,7 @@ static void monkey(uint32_t seed, int actions) {
       if (motor::busy()) motor::stop();
       step(400);
       goHomeOrFail("periodic check");
-      CHECK(openSettings(), "seed %u: gear stopped opening settings", seed);
+      CHECK(openSettings(), "seed %u t=%u: gear stopped opening settings (on %s, busy %d, asleep %d, secret %d, purge %d)", seed, fakeMs, screen().c_str(), motor::busy(), screenAsleep, settings.secret, settings.purge);
       goHomeOrFail("after settings");
     }
   }
@@ -351,7 +385,19 @@ struct OldSettings {
 static OldSettings oldDefaults() {
   return { 0, 60, 100, 5, 5, 5, 15, 100, 5, 60, 100, 1, 2, 2, 5, 190, 85, 80, 0, 0, 1000, 1500, 2000, 25 };
 }
-static void saveOld(uint16_t ver, const OldSettings& s) {
+// ...and by v1.4 (version 5): one profile of five fixed steps
+struct OldSettingsV5 {
+  int mode, speedPct, timedDs, minPowerPct, maxPowerPct, rampDs, autoStopS, jamPowerPct, jamReverse,
+      jamRevDs, jamFwdDs, jamCycles, accentHue, accentSat, brightness, invertDir, extSwitch, escMinUs,
+      escMidUs, escMaxUs, escDeadbandUs, experimental;
+  int steps[5][2];
+};
+static OldSettingsV5 oldDefaultsV5() {
+  return { 0, 60, 100, 15, 100, 5, 60, 100, 1, 2, 2, 5, 190, 85, 80, 0, 0, 1000, 1500, 2000, 25, 0,
+           { { 30, 100 }, { 50, 50 }, { 70, 100 }, { 40, 200 }, { 100, 30 } } };
+}
+template <typename T>
+static void saveOld(uint16_t ver, const T& s) {
   Preferences p;
   p.begin("grinder", false);
   p.putUShort("ver", ver);
@@ -922,13 +968,21 @@ static std::vector<Test> tests = {
 
   { "lvgl_memory_headroom", [] {
       armed();
-      settings.experimental = 1;               // every row showing
+      settings.profilesOn = 1;                 // worst case: every profile there can be, each full of steps
+      while (profileAdd() >= 0) {}
+      for (int i = 0; i < profiles.count; i++) {
+        profiles.list[i].count = MAX_STEPS;
+        for (int k = 0; k < MAX_STEPS; k++) profiles.list[i].steps[k] = { 10 * k, 50 + k };
+      }
+      settings.purge = PURGE_FORWARD; settings.runtimeOn = 1;
       const char* rows[] = { "Mode", "Reverse motor", "Min power", LV_SYMBOL_REFRESH "  Clear jam now", "Accent",
-                             "Brightness", "Neutral", "Step 5", "Reset settings", "Start switch" };
+                             "Brightness", "Neutral", "Profile 1", "Profile 3", "Purge time", "Reset settings",
+                             "Start switch" };
       for (const char* r : rows) {
         if (motor::busy()) { motor::stop(); step(300); }
         openRow(r);
         if (screen() == "accent") arcDrag(105, 200, 330, 20);   // exercise the colour wheel drawing
+        if (has("Step 10")) { openStep(10); step(300); drag(40, 120, 200, 120); }   // a step editor on top
         step(500);
         gotoGroupList();
       }
@@ -982,10 +1036,11 @@ static std::vector<Test> tests = {
   { "mode_pill_cycles", [] {
       armed();
       tap(120, PILL_Y); CHECK(settings.mode == MODE_TIMED, "1st tap");
-      tap(120, PILL_Y); CHECK(settings.mode == MODE_MANUAL, "2nd tap: Profile offered with experimental off");
+      tap(120, PILL_Y); CHECK(settings.mode == MODE_MANUAL, "2nd tap: Profile offered with profiles off");
       CHECK(has("MANUAL"), "pill text not updated");
-      settings.experimental = 1;
-      tap(120, PILL_Y); tap(120, PILL_Y); CHECK(settings.mode == MODE_PROFILE && has("PROFILE"), "experimental on: no Profile");
+      settings.profilesOn = 1;
+      tap(120, PILL_Y); tap(120, PILL_Y);
+      CHECK(settings.mode == MODE_PROFILE && has("PROFILE 1"), "profiles on: the pill should offer PROFILE 1");
       tap(120, PILL_Y); CHECK(settings.mode == MODE_MANUAL, "Profile didn't cycle back to Manual");
   } },
 
@@ -994,9 +1049,10 @@ static std::vector<Test> tests = {
       tap(120, TIME_Y); CHECK(has("AUTO-STOP"), "Manual readout should edit Auto-stop"); drag(45, 135, 200, 135);
       tap(120, PILL_Y);
       tap(120, TIME_Y); CHECK(has("RUN TIME"), "Timed readout should edit Run time"); drag(45, 135, 200, 135);
-      settings.experimental = 1;
+      settings.profilesOn = 1;
       tap(120, PILL_Y);
-      tap(120, TIME_Y); CHECK(screen() == "page" && has("Step 1"), "Profile readout should open the profile steps");
+      tap(120, TIME_Y);
+      CHECK(screen() == "page" && has("PROFILE 1") && has("Step 1"), "Profile readout should open the profile's page");
       drag(40, 120, 200, 120);
       CHECK(screen() == "home", "back from the steps opened from home should go home (%s)", screen().c_str());
   } },
@@ -1117,7 +1173,7 @@ static std::vector<Test> tests = {
       CHECK(settings.accentHue == 30 && settings.minPowerPct == 22 && settings.invertDir == 1, "other saved settings were lost");
       Preferences p;
       p.begin("grinder", true);
-      CHECK(p.getUShort("ver", 0) == 5, "migrated settings weren't saved as v5");
+      CHECK(p.getUShort("ver", 0) == 7, "migrated settings weren't saved as v7");
       p.end();
 
       old.jamPowerPct = 70; old.jamCycles = 4;  // hand-tuned values must survive
@@ -1323,33 +1379,35 @@ static std::vector<Test> tests = {
       CHECK(has("Manual") && has("Timed") && !has("Pulse") && !has("Profile"), "mode list should be Manual and Timed only");
   } },
 
-  { "experimental_off_hides_profile_steps", [] {
+  { "profiles_off_hides_the_profiles_menu", [] {
       armed();
-      CHECK(settings.experimental == 0, "experimental should default to off");
-      CHECK(openGroup("Experimental"), "no Experimental page");
-      CHECK(has("Experimental") && has("Off"), "no Experimental checkbox showing Off");
-      CHECK(!has("Step 1") && !has("Step 5"), "profile steps showing with experimental off");
+      CHECK(settings.profilesOn == 0, "profiles should default to off");
+      CHECK(openGroup("Experimental") && has("Profiles") && has("Off"), "Experimental should have a Profiles switch, Off");
+      CHECK(gotoGroupList() && !has("Profiles"), "Profiles group showing in settings with profiles off");
   } },
 
-  { "experimental_on_shows_steps_and_profile_mode", [] {
+  { "profiles_on_adds_the_menu_at_the_top", [] {
       armed();
-      CHECK(openRow("Experimental") && settings.experimental == 1, "tapping Experimental didn't switch it on");
-      CHECK(screen() == "page" && has("On"), "toggle should stay on the page and read On");
-      CHECK(scrollTo("Step 1") && has("30% 10.0 s"), "Step 1 should read 30%% 10.0 s");
+      CHECK(enableProfiles(), "tapping Profiles didn't switch it on");
+      CHECK(screen() == "page" && has("On"), "the switch should stay on the page and read On");
+      CHECK(gotoGroupList(), "can't get back to settings");
+      Lbl pr, gr;
+      CHECK(findText("Profiles", &pr) && findText("Grind", &gr) && pr.cy < gr.cy, "Profiles should be the top group");
+      CHECK(openGroup("Profiles") && has("Profile 1") && has(LV_SYMBOL_OK "  48.0 s") && has(LV_SYMBOL_PLUS "  New profile"),
+            "Profiles page should list Profile 1 (ticked, 48 s) and New profile");
+      CHECK(openProfilePage(1) && has("Use this profile") && has("30% 10.0 s") && has(LV_SYMBOL_PLUS "  Add step"),
+            "Profile 1's page should have Use, its steps and Add step");
       CHECK(scrollTo("Step 5") && has("100% 3.0 s"), "Step 5 should read 100%% 3.0 s");
-      CHECK(openRow("Mode") && has("Manual") && has("Timed") && has("Profile"), "Profile not in the mode list");
-      tapText("Profile");
-      CHECK(settings.mode == MODE_PROFILE && screen() == "page", "choosing Profile failed");
-      goHomeOrFail("after picking Profile");
-      CHECK(has("PROFILE") && has("48.0") && has("5 STEPS"), "home should show PROFILE, 48.0 and 5 STEPS");
+      CHECK(!has("Delete profile"), "the only profile can't be deleted, so shouldn't offer it");
+      CHECK(openRow("Mode") && has("Profile"), "Profile not in the mode list");
   } },
 
-  { "experimental_off_falls_back_to_manual", [] {
+  { "profiles_off_falls_back_to_manual", [] {
       armed();
       CHECK(enableProfile(), "couldn't pick Profile");
-      CHECK(openRow("Experimental") && settings.experimental == 0, "didn't switch off");
-      CHECK(settings.mode == MODE_MANUAL, "mode stayed Profile with experimental off (%d)", settings.mode);
-      CHECK(!has("Step 1"), "steps still showing after switching off");
+      CHECK(openRow("Profiles") && settings.profilesOn == 0, "didn't switch off");
+      CHECK(settings.mode == MODE_MANUAL, "mode stayed Profile with profiles off (%d)", settings.mode);
+      CHECK(gotoGroupList() && !has("Profiles"), "Profiles group still showing after switching off");
       goHomeOrFail("after switching off");
       CHECK(has("MANUAL"), "home pill not back to MANUAL");
   } },
@@ -1387,23 +1445,27 @@ static std::vector<Test> tests = {
       CHECK(has("38.0") || has("38.1"), "readout doesn't show ~38 s remaining");
   } },
 
-  { "profile_skips_steps_with_no_time", [] {
+  { "profile_step_set_to_0s_is_removed", [] {
       armed();
-      settings.step2Ds = 0; settings.step4Ds = 0;   // 30% 10 s, 70% 10 s, 100% 3 s
-      CHECK(enableProfile(), "couldn't pick Profile");
-      goHomeOrFail("before start");
-      CHECK(has("23.0") && has("3 STEPS"), "idle readout should be 23.0 and 3 STEPS");
-      tap(START_X, START_Y);
-      step(12000);
-      CHECK(motor::step() == 2 && motor::steps() == 3 && has("STEP 2/3"), "second used step should read 2/3");
-      CHECK(abs(motor::outputPct() - dialOut(70)) <= 1, "skipped step's speed used (%d%%)", motor::outputPct());
-      step(12000);
-      CHECK(!motor::busy(), "profile ran past its 23 s");
+      CHECK(enableProfiles() && openProfilePage(1), "can't open Profile 1");
+      CHECK(openStep(2), "no Step 2");
+      tap(120, 212);                            // keep the speed
+      tap(80, 172, 9000);                       // hold minus down to 0
+      CHECK(has("0.0") && has("REMOVES STEP"), "time 0 should say it removes the step");
+      tap(120, 212);
+      const Profile& p = profiles.list[0];
+      CHECK(screen() == "page" && p.count == 4, "step not removed (%d steps)", p.count);
+      CHECK(p.steps[1].pct == 70 && p.steps[1].ds == 100, "the later steps should move up");
+      CHECK(!has("Step 5") && has("70% 10.0 s"), "page not updated");
+      goHomeOrFail("after removing");
+      settings.mode = MODE_PROFILE; settings.profilesOn = 1;
+      step(200);
+      CHECK(has("43.0") && has("4 STEPS"), "home should show 43.0 and 4 STEPS");
   } },
 
   { "profile_zero_speed_step_rests_the_motor", [] {
       armed();
-      settings.step2Pct = 0;                    // 50% -> 0% for 5 s
+      profiles.list[0].steps[1].pct = 0;        // 50% -> 0% for 5 s
       CHECK(enableProfile(), "couldn't pick Profile");
       goHomeOrFail("before start");
       tap(START_X, START_Y);
@@ -1470,41 +1532,171 @@ static std::vector<Test> tests = {
 
   { "profile_step_editor_goes_speed_then_time", [] {
       armed();
-      CHECK(openRow("Experimental"), "no Experimental row");
-      CHECK(openRow("Step 2"), "no Step 2 row");
-      CHECK(screen() == "editor" && has("STEP 2 SPEED") && has(LV_SYMBOL_RIGHT), "speed editor with a next button expected");
+      CHECK(enableProfiles() && openProfilePage(1), "can't open Profile 1");
+      CHECK(openStep(2), "no Step 2");
+      CHECK(has("STEP 2 SPEED") && has(LV_SYMBOL_RIGHT), "speed editor with a next button expected");
       tap(160, 172); tap(160, 172);            // 50 -> 52
       tap(120, 212);                            // next
       CHECK(screen() == "editor" && has("STEP 2 TIME") && has(LV_SYMBOL_OK), "time editor expected after next");
-      CHECK(settings.step2Pct == 52, "speed not saved on next (%d)", settings.step2Pct);
+      CHECK(profiles.list[0].steps[1].pct == 52, "speed not kept on next (%d)", profiles.list[0].steps[1].pct);
       tap(80, 172);                             // 5.0 -> 4.9
       tap(120, 212);
-      CHECK(screen() == "page" && settings.step2Ds == 49, "time not saved / not back on the page (%d)", settings.step2Ds);
+      CHECK(screen() == "page" && profiles.list[0].steps[1].ds == 49, "time not saved / not back on the page (%d)",
+            profiles.list[0].steps[1].ds);
       CHECK(has("52% 4.9 s"), "row value not updated");
+      settingsLoad();
+      CHECK(profiles.list[0].steps[1].pct == 52 && profiles.list[0].steps[1].ds == 49, "step edit not saved to flash");
   } },
 
   { "profile_step_double_tap_next_doesnt_skip_time", [] {
       armed();
-      openRow("Experimental");
-      openRow("Step 3");
+      CHECK(enableProfiles() && openProfilePage(1) && openStep(3), "can't open Step 3");
       for (int i = 0; i < 2; i++) { tx = 120; ty = 212; tdown = true; step(50); tdown = false; step(90); }
       step(400);
       CHECK(screen() == "editor" && has("STEP 3 TIME"), "double tap on next skipped past the time editor");
   } },
 
-  { "profile_step_time_can_be_switched_off", [] {
+  { "new_profile_starts_with_one_step", [] {
       armed();
-      openRow("Experimental");
-      openRow("Step 4");
-      tap(120, 212);                            // keep the speed
-      tap(80, 172, 9000);                       // hold minus down to 0
-      CHECK(has("0.0") && has("STEP OFF"), "time 0 should read STEP OFF");
+      CHECK(enableProfiles() && openGroup("Profiles"), "no Profiles page");
+      CHECK(scrollTo(LV_SYMBOL_PLUS "  New profile") && tapText(LV_SYMBOL_PLUS "  New profile"), "no New profile row");
+      CHECK(screen() == "page" && has("PROFILE 2"), "New profile should open Profile 2's page");
+      CHECK(has("Step 1") && !has("Step 2") && has("50% 10.0 s") && has(LV_SYMBOL_PLUS "  Add step"),
+            "a new profile should have one step (50%% 10 s) and Add step");
+      CHECK(has("Delete profile"), "with two profiles, Delete should be offered");
+      CHECK(profiles.count == 2 && profiles.list[1].num == 2 && profiles.list[1].count == 1, "not stored as Profile 2");
+      CHECK(openStep(1), "no Step 1");
       tap(120, 212);
-      CHECK(settings.step4Ds == 0 && has("Off"), "step 4 not switched off");
-      openRow("Step 1");
+      tap(80, 172, 15000);                      // hold minus right down
+      CHECK(has("0.1") && !has("REMOVES STEP"), "a profile's only step can't be removed");
+      drag(45, 135, 200, 135);                  // cancel
+      CHECK(screen() == "page" && profiles.list[1].steps[0].ds == 100, "cancel changed the step");
+  } },
+
+  { "add_step_adds_another", [] {
+      armed();
+      CHECK(enableProfiles() && openGroup("Profiles"), "no Profiles page");
+      scrollTo(LV_SYMBOL_PLUS "  New profile"); tapText(LV_SYMBOL_PLUS "  New profile");
+      CHECK(scrollTo(LV_SYMBOL_PLUS "  Add step") && tapText(LV_SYMBOL_PLUS "  Add step"), "no Add step row");
+      CHECK(screen() == "editor" && has("STEP 2 SPEED") && has("50"), "Add step should open step 2's speed, copied from step 1");
+      CHECK(profiles.list[1].count == 1, "the new step joined the profile before its time was set");
+      for (int i = 0; i < 5; i++) tap(160, 172);   // 55%
       tap(120, 212);
-      tap(80, 172, 9000);
-      CHECK(has("0.1") && !has("STEP OFF"), "step 1 must keep a time, so a profile is never empty");
+      CHECK(has("STEP 2 TIME") && has("10.0"), "time editor should follow, copied from step 1");
+      tap(80, 172);                             // 9.9 s
+      tap(120, 212);
+      const Profile& p = profiles.list[1];
+      CHECK(screen() == "page" && p.count == 2 && p.steps[1].pct == 55 && p.steps[1].ds == 99, "step 2 not added (%d steps)", p.count);
+      CHECK(has("Step 2") && has("55% 9.9 s"), "page doesn't show the new step");
+      settingsLoad();
+      CHECK(profiles.list[1].count == 2, "new step not saved to flash");
+  } },
+
+  { "cancelling_a_new_step_drops_it", [] {
+      armed();
+      CHECK(enableProfiles() && openProfilePage(1), "can't open Profile 1");
+      scrollTo(LV_SYMBOL_PLUS "  Add step"); tapText(LV_SYMBOL_PLUS "  Add step");
+      drag(45, 135, 200, 135);                  // cancel on the speed
+      CHECK(screen() == "page" && profiles.list[0].count == 5 && !has("Step 6"), "cancelled step was added");
+      scrollTo(LV_SYMBOL_PLUS "  Add step"); tapText(LV_SYMBOL_PLUS "  Add step");
+      tap(120, 212);
+      drag(45, 135, 200, 135);                  // cancel on the time
+      CHECK(screen() == "page" && profiles.list[0].count == 5, "step cancelled on its time was added");
+      scrollTo(LV_SYMBOL_PLUS "  Add step"); tapText(LV_SYMBOL_PLUS "  Add step");
+      tap(120, 212);
+      tap(80, 172, 9000);                       // a new step set to 0 s is simply not added
+      tap(120, 212);
+      CHECK(profiles.list[0].count == 5, "a new step with no time was added");
+  } },
+
+  { "steps_and_profiles_stop_at_their_limits", [] {
+      armed();
+      CHECK(enableProfiles() && openProfilePage(1), "can't open Profile 1");
+      for (int i = profiles.list[0].count; i < MAX_STEPS; i++) {
+        CHECK(scrollTo(LV_SYMBOL_PLUS "  Add step") && tapText(LV_SYMBOL_PLUS "  Add step"), "Add step gone at %d steps", i);
+        tap(120, 212); tap(120, 212);
+      }
+      CHECK(profiles.list[0].count == MAX_STEPS && scrollTo("Step 10") && !has(LV_SYMBOL_PLUS "  Add step"),
+            "Add step should go at %d steps (%d)", MAX_STEPS, profiles.list[0].count);
+      CHECK(openGroup("Profiles"), "no Profiles page");
+      for (int i = profiles.count; i < MAX_PROFILES; i++) {
+        CHECK(scrollTo(LV_SYMBOL_PLUS "  New profile") && tapText(LV_SYMBOL_PLUS "  New profile"), "New profile gone at %d", i);
+        drag(40, 120, 200, 120);                // back to the list
+      }
+      CHECK(profiles.count == MAX_PROFILES && !has(LV_SYMBOL_PLUS "  New profile"), "New profile should go at %d profiles",
+            MAX_PROFILES);
+      CHECK(scrollTo("Profile 8"), "Profile 8 not listed");
+  } },
+
+  { "use_profile_picks_it_and_goes_home", [] {
+      armed();
+      CHECK(enableProfiles() && openGroup("Profiles"), "no Profiles page");
+      scrollTo(LV_SYMBOL_PLUS "  New profile"); tapText(LV_SYMBOL_PLUS "  New profile");
+      CHECK(scrollTo("Use this profile") && tapText("Use this profile") && screen() == "home", "Use this profile should go home");
+      CHECK(settings.mode == MODE_PROFILE && settings.activeProfile == 1, "not selected (mode %d, profile %d)", settings.mode,
+            settings.activeProfile);
+      CHECK(has("PROFILE 2") && has("10.0") && has("1 STEP") && has("50%"), "home should show PROFILE 2, 10.0, 1 STEP, 50%%");
+      tap(START_X, START_Y);
+      step(5000);
+      CHECK(has("STEP 1/1") && abs(motor::outputPct() - dialOut(50)) <= 1, "Profile 2 isn't what ran");
+      step(6000);
+      CHECK(!motor::busy() && has("DONE"), "Profile 2 should be done after 10 s");
+      CHECK(openGroup("Profiles") && has(LV_SYMBOL_OK "  10.0 s") && has("48.0 s"), "the tick should be on Profile 2");
+  } },
+
+  { "readout_opens_the_active_profile", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      goHomeOrFail("before");
+      tap(120, TIME_Y);
+      CHECK(screen() == "page" && has("PROFILE 1") && has("Step 1"), "readout should open Profile 1's page");
+      CHECK(openStep(1), "no Step 1");
+      tap(160, 172); tap(120, 212); tap(120, 212);
+      CHECK(screen() == "page" && has("PROFILE 1"), "editing a step should come back to the profile");
+      drag(40, 120, 200, 120);
+      CHECK(screen() == "home", "back from a profile opened from home should go home (%s)", screen().c_str());
+      CHECK(has("31%"), "home ring should show the edited first step");
+  } },
+
+  { "delete_profile_asks_first_and_keeps_one", [] {
+      armed();
+      CHECK(enableProfiles() && openGroup("Profiles"), "no Profiles page");
+      scrollTo(LV_SYMBOL_PLUS "  New profile"); tapText(LV_SYMBOL_PLUS "  New profile");
+      scrollTo("Use this profile"); tapText("Use this profile");        // Profile 2 in use
+      CHECK(openProfilePage(2), "can't open Profile 2");
+      CHECK(scrollTo("Delete profile") && tapText("Delete profile") && screen() == "confirm" && has("Delete Profile 2?"),
+            "Delete should ask first");
+      tapText("Cancel");
+      CHECK(screen() == "page" && has("PROFILE 2") && profiles.count == 2, "Cancel should keep the profile");
+      scrollTo("Delete profile"); tapText("Delete profile");
+      tapText("Delete");
+      CHECK(screen() == "page" && has("PROFILES") && profiles.count == 1 && !has("Profile 2"), "Profile 2 not deleted");
+      CHECK(settings.activeProfile == 0 && settings.mode == MODE_PROFILE, "deleting the profile in use should fall back to Profile 1");
+      CHECK(openProfilePage(1) && !has("Delete profile"), "the last profile can't be deleted");
+  } },
+
+  { "profile_numbers_fill_gaps", [] {
+      CHECK(profileAdd() == 1 && profileAdd() == 2, "adds should append Profile 2 and 3");
+      settings.activeProfile = 2;
+      profileDelete(1);
+      CHECK(profiles.count == 2 && profiles.list[1].num == 3 && settings.activeProfile == 1, "delete should keep Profile 3 active");
+      CHECK(profileAdd() == 1 && profiles.list[1].num == 2 && settings.activeProfile == 2,
+            "the next new one should be Profile 2, in number order, and Profile 3 should stay active");
+  } },
+
+  { "profiles_survive_restart_and_reset", [] {
+      profileAdd();
+      profiles.list[1].steps[0] = { 77, 33 };
+      profilesSave();
+      settings.profilesOn = 1; settings.activeProfile = 1; settings.mode = MODE_PROFILE;
+      settingsSave();
+      settingsLoad();
+      CHECK(profiles.count == 2 && profiles.list[1].steps[0].pct == 77 && profiles.list[1].steps[0].ds == 33, "profiles lost on restart");
+      CHECK(settings.profilesOn && settings.activeProfile == 1 && settings.mode == MODE_PROFILE, "profile settings lost on restart");
+      settingsReset();
+      CHECK(!settings.profilesOn && settings.mode == MODE_MANUAL && profiles.count == 2, "reset should turn profiles off but keep them");
+      settingsLoad();
+      CHECK(profiles.count == 2, "profiles gone after reset and restart");
   } },
 
   { "saved_v4_settings_keep_values_and_drop_pulse", [] {
@@ -1514,12 +1706,30 @@ static std::vector<Test> tests = {
       settingsLoad();
       CHECK(settings.mode == MODE_MANUAL, "Pulse should come back as Manual (%d)", settings.mode);
       CHECK(settings.speedPct == 44 && settings.timedDs == 250 && settings.accentHue == 300 && settings.jamCycles == 7 &&
-            settings.escMidUs == 1510, "saved values lost in the v4 -> v5 move");
-      CHECK(settings.experimental == 0 && settings.step1Pct == 30 && settings.step5Ds == 30, "new settings not on their defaults");
+            settings.escMidUs == 1510, "saved values lost in the v4 -> v6 move");
+      CHECK(!settings.profilesOn && profiles.count == 1 && profiles.list[0].count == 5, "profiles not on their defaults");
       old.mode = MODE_TIMED;
       saveOld(4, old);
       settingsLoad();
       CHECK(settings.mode == MODE_TIMED, "Timed mode not kept");
+  } },
+
+  { "saved_v5_steps_become_profile_1", [] {
+      OldSettingsV5 old = oldDefaultsV5();      // a board on v1.4.x with experimental on, in Profile mode
+      old.experimental = 1; old.mode = 2; old.minPowerPct = 21; old.accentHue = 40;
+      old.steps[1][1] = 0;                      // step 2 not used
+      old.steps[4][0] = 90;
+      saveOld(5, old);
+      settingsLoad();
+      CHECK(settings.profilesOn && settings.mode == MODE_PROFILE && settings.minPowerPct == 21 && settings.accentHue == 40,
+            "v1.4 settings not carried over");
+      const Profile& p = profiles.list[0];
+      CHECK(profiles.count == 1 && p.num == 1 && p.count == 4, "expected Profile 1 with 4 steps (%d)", p.count);
+      CHECK(p.steps[1].pct == 70 && p.steps[1].ds == 100 && p.steps[3].pct == 90, "steps not carried over in order");
+      old.experimental = 0;                     // experimental off: Profile mode isn't available
+      saveOld(5, old);
+      settingsLoad();
+      CHECK(!settings.profilesOn && settings.mode == MODE_MANUAL, "with experimental off it should be Manual");
   } },
 
   // ---- soft stop ----------------------------------------------------------------
@@ -1616,6 +1826,203 @@ static std::vector<Test> tests = {
       CHECK(motor::outputPct() != 0, "no jam burst");
       motor::stop();
       CHECK(motor::outputPct() == 0, "stop during a jam burst should cut straight to neutral (%d%%)", motor::outputPct());
+  } },
+
+  // ---- experimental extras ------------------------------------------------------
+  { "experimental_page_shows_each_feature", [] {
+      armed();
+      CHECK(openGroup("Experimental"), "no Experimental page");
+      CHECK(has("Profiles") && has("Purge") && has("Runtime") && has("Secret feature"), "a switch is missing");
+      CHECK(!has("Smooth steps") && !has("Purge time") && !has("Motor time") && !has("Reset counter"),
+            "extras showing before their feature is on");
+      CHECK(openRow("Profiles") && has("Smooth steps"), "Smooth steps should appear with profiles on");
+      const bool opened = openRow("Purge");
+      CHECK(opened && screen() == "choice" && has("PURGE") && has("Forward") && has("Reverse"), "no purge choice (opened %d, %s)",
+            opened, screen().c_str());
+      tapText("Forward");
+      CHECK(settings.purge == PURGE_FORWARD && screen() == "page" && has("Purge time") && has("0.5 s"),
+            "Purge time (0.5 s) should appear with purge on");
+      CHECK(openRow("Runtime") && has("Motor time") && has("Grinds") && has("Reset counter"), "counter rows missing");
+      CHECK(openRow("Secret feature") && settings.secret, "Secret feature didn't switch on");
+  } },
+
+  { "purge_forward_after_a_timed_run", [] {
+      armed();
+      settings.purge = PURGE_FORWARD; settings.purgeDs = 5;
+      tap(120, PILL_Y);                        // Timed, 10 s
+      tap(START_X, START_Y);
+      while (motor::busy() && !motor::isPurging() && fakeMs < 60000) step(5);
+      CHECK(motor::isPurging(), "no purge after the timed run");
+      const uint32_t t0 = fakeMs;
+      int peak = 0;
+      while (motor::isPurging() && fakeMs < t0 + 2000) { step(5); peak = std::max(peak, motor::outputPct()); }
+      const uint32_t len = fakeMs - t0;
+      CHECK(peak >= settings.maxPowerPct - 1, "purge should be full power (peak %d%%)", peak);
+      CHECK(len >= 480 && len <= 560, "purge lasted %u ms, expected 0.5 s", len);
+      step(SOFT_STOP_MS + 50);
+      CHECK(!motor::busy() && motor::outputPct() == 0 && has("DONE"), "should finish with DONE after the purge");
+  } },
+
+  { "purge_shows_on_home_and_stop_works", [] {
+      armed();
+      settings.purge = PURGE_FORWARD; settings.purgeDs = 20;
+      tap(120, PILL_Y);
+      tap(START_X, START_Y);
+      while (!motor::isPurging() && fakeMs < 60000) step(5);
+      step(100);
+      CHECK(has("PURGE"), "pill should say PURGE");
+      tap(START_X, START_Y);
+      CHECK(motor::isPurging(), "the middle button should do nothing during the purge");
+      tap(STOP_X, STOP_Y);
+      CHECK(!motor::busy(), "stop didn't end the purge");
+  } },
+
+  { "purge_reverse_passes_through_neutral", [] {
+      armed();
+      settings.purge = PURGE_REVERSE; settings.purgeDs = 5;
+      tap(120, PILL_Y);
+      tap(START_X, START_Y);
+      while (!motor::isPurging() && fakeMs < 60000) step(5);
+      int zeroMs = 0, lo = 0, prev = motor::outputPct();
+      bool flipped = false;
+      while (motor::busy() && fakeMs < 80000) {
+        step(5);
+        const int o = motor::outputPct();
+        if (o == 0 && lo == 0) zeroMs += 5;
+        if ((o < 0 && prev > 0) || (o > 0 && prev < 0)) flipped = true;
+        lo = std::min(lo, o);
+        prev = o;
+      }
+      CHECK(!flipped, "reversed without passing neutral");
+      CHECK(zeroMs >= JAM_PAUSE_MS, "only %d ms at neutral before reversing", zeroMs);
+      CHECK(lo <= -(settings.maxPowerPct - 1), "reverse purge should be full power (%d%%)", lo);
+  } },
+
+  { "no_purge_when_stopped_early_or_in_manual", [] {
+      armed();
+      settings.purge = PURGE_FORWARD;
+      tap(START_X, START_Y);                   // Manual
+      step(2000);
+      tap(STOP_X, STOP_Y);
+      CHECK(!motor::busy() && !motor::isPurging(), "Manual stop shouldn't purge");
+      step(500);
+      tap(120, PILL_Y);                        // Timed, stopped half way
+      tap(START_X, START_Y);
+      step(4000);
+      tap(STOP_X, STOP_Y);
+      CHECK(!motor::busy(), "stopping a timed run early shouldn't purge");
+  } },
+
+  { "smooth_steps_glide_between_speeds", [] {
+      armed();
+      CHECK(enableProfile(), "couldn't pick Profile");
+      CHECK(openRow("Smooth steps") && settings.smoothSteps, "Smooth steps didn't switch on");
+      goHomeOrFail("before start");
+      tap(START_X, START_Y);
+      const uint32_t t0 = fakeMs - motor::elapsedMs();
+      // 30% 10 s, 50% 5 s, 70% 10 s, 40% 20 s, 100% 3 s: half way through each step it's half way to the next
+      const int at[] = { 5000, 12500, 20000, 35000, 46500 };
+      const int pct[] = { 40, 60, 55, 70, 100 };
+      for (int i = 0; i < 5; i++) {
+        step(t0 + at[i] - fakeMs);
+        CHECK(abs(motor::stepPct() - pct[i]) <= 1, "t=%d ms: speed %d%%, expected %d%%", at[i], motor::stepPct(), pct[i]);
+        CHECK(abs(motor::outputPct() - dialOut(pct[i])) <= 2, "t=%d ms: output %d%%, expected %d%%", at[i], motor::outputPct(),
+              dialOut(pct[i]));
+      }
+      char spd[8]; snprintf(spd, sizeof spd, "%d%%", motor::stepPct());
+      CHECK(has(spd), "the ring label should follow the glide");
+      settings.smoothSteps = 0;               // and without it, steps jump
+      motor::stop(); step(500);
+      tap(START_X, START_Y);
+      step(5000);
+      CHECK(motor::stepPct() == 30, "without smooth steps step 1 should hold 30%% (%d)", motor::stepPct());
+  } },
+
+  { "runtime_counter_counts_and_resets", [] {
+      armed();
+      CHECK(counters.motorMs == 0 && counters.grinds == 0, "counter should start at zero");
+      tap(START_X, START_Y);
+      step(10000);
+      tap(STOP_X, STOP_Y);
+      step(600);
+      CHECK(counters.grinds == 1, "grinds %u, expected 1", (unsigned)counters.grinds);
+      // ~10.4 s from start to the stop tap, plus the 0.25 s ramp-out
+      CHECK(counters.motorMs >= 10400 && counters.motorMs <= 10800, "motor time %u ms, expected ~10.6 s", (unsigned)counters.motorMs);
+      tap(JAM_X, JAM_Y);                       // jam clearing counts as motor time, not as a grind
+      for (int i = 0; i < 2000 && motor::busy(); i++) step(5);
+      step(300);
+      CHECK(counters.grinds == 1 && counters.motorMs > 10600, "jam clearing: grinds %u, motor %u ms", (unsigned)counters.grinds,
+            (unsigned)counters.motorMs);
+      const uint32_t ms = counters.motorMs;
+      settingsLoad();
+      CHECK(counters.motorMs == ms && counters.grinds == 1, "counter not saved when the motor stopped");
+      settingsReset();
+      CHECK(counters.grinds == 1, "Reset settings shouldn't clear the counter");
+      char secs[12]; snprintf(secs, sizeof secs, "%u s", (unsigned)(counters.motorMs / 1000));
+      CHECK(openRow("Runtime") && has("Grinds") && has("1") && has(secs), "counter rows should show 1 grind and %s", secs);
+      CHECK(openRow("Reset counter") && screen() == "confirm", "Reset counter should ask first");
+      tapText("Reset");
+      CHECK(screen() == "page" && counters.grinds == 0 && counters.motorMs == 0 && has("0 s"), "counter not reset");
+      settingsLoad();
+      CHECK(counters.grinds == 0, "reset counter not saved");
+  } },
+
+  { "duration_format", [] {
+      armed();
+      settings.runtimeOn = 1;
+      counters.motorMs = (3 * 3600 + 7 * 60 + 30) * 1000UL;
+      CHECK(openGroup("Experimental") && scrollTo("Motor time") && has("3h 07m"), "3 h 7 min should read 3h 07m");
+      counters.motorMs = (12 * 60 + 5) * 1000UL;
+      gotoGroupList();
+      CHECK(openGroup("Experimental") && scrollTo("Motor time") && has("12m 05s"), "12 min 5 s should read 12m 05s");
+  } },
+
+  { "secret_feature_after_a_finished_grind", [] {
+      armed();
+      CHECK(openRow("Secret feature") && settings.secret, "Secret feature didn't switch on");
+      goHomeOrFail("before");
+      tap(120, PILL_Y);                        // Timed, 10 s, runs to the end
+      tap(START_X, START_Y);
+      while (motor::busy() && fakeMs < 60000) step(5);
+      step(100);
+      CHECK(screen() == "splash", "no message after the grind finished (%s)", screen().c_str());
+      step(800);
+      CHECK(screen() == "splash", "message should show for about a second");
+      step(300);
+      CHECK(screen() == "home" && has("DONE"), "should be back home after a second (%s)", screen().c_str());
+  } },
+
+  { "secret_feature_only_when_a_grind_finishes", [] {
+      armed();
+      settings.secret = 1;
+      tap(START_X, START_Y);                   // Manual has no end: stopping it is finishing
+      step(2000);
+      tap(STOP_X, STOP_Y);
+      step(100);
+      CHECK(screen() == "splash", "Manual stop should show the message");
+      step(1500);
+      tap(120, PILL_Y);                        // Timed cut short: not finished
+      tap(START_X, START_Y);
+      step(3000);
+      tap(STOP_X, STOP_Y);
+      step(100);
+      CHECK(screen() == "home", "a timed run stopped early shouldn't show it");
+      tap(JAM_X, JAM_Y);                       // a jam clear on its own isn't a grind
+      for (int i = 0; i < 2000 && motor::busy(); i++) step(5);
+      step(100);
+      CHECK(screen() == "home", "jam clearing shouldn't show it");
+      tap(120, PILL_Y);                        // Manual, then the BOOT/PWR emergency stop
+      tap(START_X, START_Y);
+      step(2000);
+      motor::stopNow();
+      step(100);
+      CHECK(screen() == "home" && has("STOPPED"), "the hardware stop shouldn't show it");
+      settings.secret = 0;
+      tap(START_X, START_Y);
+      step(2000);
+      tap(STOP_X, STOP_Y);
+      step(100);
+      CHECK(screen() == "home", "switched off, it shouldn't show");
   } },
 };
 

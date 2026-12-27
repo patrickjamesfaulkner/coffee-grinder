@@ -128,4 +128,4 @@
 // and the ESC's own failsafe stops the motor.
 #define WATCHDOG_MS         3000
 
-#define FIRMWARE_VERSION    "1.4.1"
+#define FIRMWARE_VERSION    "1.6.0"

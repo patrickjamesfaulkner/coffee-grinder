@@ -11,9 +11,12 @@ enum MotorPhase {
   PH_JAM_FWD,
   PH_JAM_PAUSE,
   PH_PAUSED,      // a grind on hold: neutral, its timer frozen
+  PH_PURGE_WAIT,  // grind finished: ramping out and pausing at neutral before a reverse purge
+  PH_PURGE,       // grind finished: the purge burst
 };
 
-enum StopReason { STOP_NONE, STOP_USER, STOP_DONE, STOP_AUTO };
+// STOP_HARD: the BOOT/PWR buttons
+enum StopReason { STOP_NONE, STOP_USER, STOP_DONE, STOP_AUTO, STOP_HARD };
 
 namespace motor {
   void begin();
@@ -32,7 +35,7 @@ namespace motor {
   // Stops everything, including a paused run. A grind ramps out over SOFT_STOP_MS
   // (as do pausing and a run finishing); jam clearing stops straight away.
   void stop(StopReason reason = STOP_USER);
-  void stopNow(StopReason reason = STOP_USER);   // straight to neutral: the hardware stop buttons
+  void stopNow(StopReason reason = STOP_HARD);   // straight to neutral: the hardware stop buttons
 
   MotorPhase phase();
   bool armed();
@@ -40,13 +43,15 @@ namespace motor {
   bool isPaused();          // a grind on hold (not while jam clearing)
   bool isJamClear();
   bool isJamHold();
+  bool isPurging();         // the purge burst after a grind (or the pause before it)
+  bool lastStopWasGrind();  // the last stop ended a grind (not a jam clear on its own)
   int activeMode();         // RunMode of the current/last run
 
   uint32_t elapsedMs();     // since start
   uint32_t remainingMs();   // timed and profile runs
   int step();               // current profile step or jam cycle, 1-based
   int steps();              // profile steps or jam cycles in this run (0 while held)
-  int profileStep();        // settings index (0-4) of the profile step running or paused
+  int stepPct();            // speed of the profile running or paused (gliding with smooth steps)
 
   int outputPct();          // actual signed output, -100..100
   int pulseUs();            // pulse width currently sent to the ESC

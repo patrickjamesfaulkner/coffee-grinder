@@ -23,13 +23,20 @@ The layout is designed at 240 px and scaled to the screen, so both boards look a
 - **Two run modes**, tap the pill at the top to switch:
   - **Manual**: runs until you press stop and shows elapsed time. A safety auto-stop (default 60 s) is built in.
   - **Timed**: grind by time. It counts down from your preset and stops itself.
-- **Grind profiles (experimental)**: switch on *Settings → Experimental* to add a third mode, **Profile**. It runs up to five steps in turn, each a speed for a time. The default is 30% for 10 s, 50% for 5 s, 70% for 10 s, 40% for 20 s, then 100% for 3 s.
+- **Grind profiles (experimental)**: switch on *Settings → Experimental → Profiles* to add a **Profiles** menu and a third mode, **Profile**.
+  - Save up to 8 profiles. Each runs its steps in turn, a speed for a time, with up to 10 steps.
+  - A new profile starts with one step; **+ Add step** adds the next.
+  - Profile 1 comes set up as 30% for 10 s, 50% for 5 s, 70% for 10 s, 40% for 20 s, then 100% for 3 s.
+  - **Smooth steps** makes a profile glide from one step's speed to the next instead of jumping.
+- **Purge (experimental)**: a short full-power burst, forward or reverse, at the end of a timed or profile run to clear grounds left in the chute.
+- **Runtime counter (experimental)**: total motor time and number of grinds, for keeping an eye on burr wear.
+- **Secret feature (experimental)**: switch it on and grind.
 - **Jam clear**: short reverse and forward bursts at a set power. Can be set to forward-only.
 - **Soft start**: ramps up instead of slamming on. This keeps the start-up surge from tripping the supply.
 - **Soft stop**: pausing, stopping and the end of a run ramp the motor out over 0.25 s instead of cutting it dead.
 - **Speed floor:** 0% is off, and 1% already starts at *Min power* (default 15%), so the motor never sits there humming without turning.
 - **Reverse motor** toggle, in case your grinder needs to run the other way.
-- **Settings grouped into pages** (Grind, Motor, Jam clear, Display, ESC signal, Experimental, System), each with a one-line hint of what's inside.
+- **Settings grouped into pages** (Grind, Motor, Jam clear, Display, ESC signal, Experimental, System, plus Profiles at the top when it's switched on), each with a one-line hint of what's inside.
 - **Any accent colour** (picked from a colour ring) and **brightness**.
 - **Hardware STOP**: the board's BOOT button (and the AMOLED board's PWR button) always stops the motor, straight away with no soft stop.
 - **Optional start switch**, e.g. a portafilter microswitch, set to *Toggle* or *Hold to run*.
@@ -190,8 +197,8 @@ arduino-cli compile --upload -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M
 | Element | Action |
 |---|---|
 | Outer ring | Tap or drag to set speed. 0% is off; 1–100% runs from *Min power* up to *Max power*. Dragging can't jump across the gap at the bottom. In Profile mode the ring shows the current step's speed instead and can't be dragged. |
-| Pill (MANUAL / TIMED, plus PROFILE when experimental options are on) | Tap to switch modes; the touch area is generous. It also shows ARMING, PAUSED, JAM CLEAR, DONE, STOPPED and AUTO-STOP. |
-| Big number | **Manual**: elapsed time, or the last run's time. **Timed**: countdown or preset. **Profile**: the profile's total time, then a countdown, with the step underneath (e.g. STEP 2/5). Tap it while idle to edit that mode's main value (in Profile mode, the steps). **Tap it while grinding to pause.** |
+| Pill (MANUAL / TIMED, plus the profile in use, e.g. PROFILE 2, when profiles are on) | Tap to switch modes; the touch area is generous. It also shows ARMING, PAUSED, JAM CLEAR, DONE, STOPPED and AUTO-STOP. |
+| Big number | **Manual**: elapsed time, or the last run's time. **Timed**: countdown or preset. **Profile**: the profile's total time, then a countdown, with the step underneath (e.g. STEP 2/5). Tap it while idle to edit that mode's main value (in Profile mode, the profile in use). **Tap it while grinding to pause.** |
 | Middle button | ▶ start → ⏸ pause while grinding → ▶ resume. A paused grind stops its timer, so its run time and auto-stop only count time spent grinding. |
 | Right button | ⚙ settings while idle; ■ **stop** while grinding, paused or clearing a jam. |
 | Swipe up | Opens settings too, from anywhere on the home screen. It does nothing while a grind is running or paused, or when you're dragging the speed ring. |
@@ -203,19 +210,40 @@ arduino-cli compile --upload -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M
 
 **Accent colour:** drag around the outer colour ring to pick the hue. Drag along the inner arc to go from white (left) to full colour (right). Tap the centre ✓ to keep it, or swipe right across the middle to cancel. Icons on accent buttons switch between black and white automatically so they stay readable.
 
-**Grind profiles (experimental):** open *Experimental* and tap **Experimental** to switch it on. The five steps appear, and **Profile** joins the modes on the pill and in *Grind → Mode*. Each row shows its step, e.g. *Step 1  30% 10.0 s*.
-- Tap a step to edit it: set the speed and tap → to go on to the time, then ✓.
-- A step set to 0 s reads *Off* and is skipped.
+**Grind profiles (experimental):** open *Experimental* and tap **Profiles** to switch them on. A **Profiles** group appears at the top of Settings, and **Profile** joins the modes on the pill and in *Grind → Mode*.
+- **Profiles** lists your profiles with their total time. The tick marks the one Profile mode runs. **+ New profile** makes another, starting with one step (50% for 10 s).
+- Tap a profile to open it:
+  - **Use this profile** picks it and goes back to the home screen, ready to grind.
+  - Each step shows its speed and time, e.g. *Step 1  30% 10.0 s*. Tap a step to set its speed, tap → to go on to its time, then ✓.
+  - Setting a step's time to 0 removes it, and the steps after it move up. A profile always keeps at least one step.
+  - **+ Add step** adds a step after the last one, starting as a copy of it. It only joins the profile once you've set its time; swipe right to cancel.
+  - **Delete profile** asks first. There's always at least one profile.
 - A step at 0% rests the motor for that step's time.
 - Speeds use the same scale as the dial (Min power to Max power), and the soft start smooths each step up.
+- New profiles are named Profile 1, Profile 2 and so on, taking the lowest free number.
+- **Reset settings** switches profiles off but keeps them.
+- **Smooth steps** (Experimental, shown while profiles are on): each step starts at its own speed and glides to the next step's speed over its time; the last step holds its speed. With the default profile the speed sweeps 30% → 50% over 10 s, 50% → 70% over 5 s, and so on. A 0% step then becomes part of the glide rather than a rest.
+
+**Purge (experimental):** set *Purge* to Forward or Reverse. When a timed or profile run reaches its end, the motor gives a burst at full power (Max power caps it) for the *Purge time*, then ramps out as usual. The pill shows PURGE, and ■ stops it.
+- Forward goes straight up from the grind's speed.
+- Reverse ramps out to neutral, pauses, then reverses, so the direction never flips under power.
+- It doesn't run when you stop a grind early, after a Manual grind, or after jam clearing.
+
+**Runtime counter (experimental):** it always counts, from when v1.6.0 is installed. *Runtime* only shows it.
+- **Motor time** is the time the motor has actually been driven, jam clearing and purges included.
+- **Grinds** is the number of grinds started.
+- It's saved each time the motor stops, and **Reset counter** (it asks first) is the only thing that clears it. *Reset settings* doesn't.
 
 ![Grind profile screens](profile-preview.png)
 
-*Left to right: Experimental off, the step rows, a step's time editor, Mode with Profile, home in Profile mode, and a profile running step 3. Top row: ESP32-2424S012C; bottom row: AMOLED.*
+*Left to right: the Profiles switch, Profiles at the top of Settings, the profile list, a profile's page, a step's speed editor, and home with Profile 2 in use. Top row: ESP32-2424S012C; bottom row: AMOLED.*
 
 | Page | Setting | Range | Default |
 |---|---|---|---|
-| **Grind** (shows only the selected mode's settings) | Mode | Manual / Timed (+ Profile when experimental) | Manual |
+| **Profiles** (only while profiles are on) | Profile 1 … Profile 8 | Opens the profile: Use this profile, its steps, + Add step, Delete profile | Profile 1 |
+| | + New profile | Up to 8 profiles | |
+| | Step (on a profile's page) | 0–100%, then 0.1–60 s (0 removes the step); up to 10 steps | new profiles: 50% 10 s |
+| **Grind** (shows only the selected mode's settings) | Mode | Manual / Timed (+ Profile when profiles are on) | Manual |
 | | Run time (Timed) | 0.5–60 s | 10.0 s |
 | **Motor** | Reverse motor | On / Off | Off |
 | | Min power (output at 1% on the dial) | 0–50% | 15% |
@@ -232,9 +260,13 @@ arduino-cli compile --upload -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M
 | | Brightness | 5–100% | 80% |
 | **ESC signal** | Min pulse / Neutral / Max pulse | µs | 1000 / 1500 / 2000 |
 | | Deadband | 0–100 µs | 25 µs |
-| **Experimental** | Experimental | On / Off. Off hides the steps and the Profile mode; switching it off while in Profile goes back to Manual. | Off |
-| | Step 1 – Step 5 (speed, then time) | 0–100%, 0–60 s. A step with 0 s is skipped (step 1 always has a time); 0% rests the motor for that step. | 30% 10 s, 50% 5 s, 70% 10 s, 40% 20 s, 100% 3 s |
-| **System** | Reset settings | | |
+| **Experimental** | Profiles | On / Off. Off hides the Profiles group and the Profile mode (it goes back to Manual) but keeps your profiles. | Off |
+| | Smooth steps (while profiles are on) | On / Off | Off |
+| | Purge | Off / Forward / Reverse | Off |
+| | Purge time (while purge is on) | 0.1–3 s | 0.5 s |
+| | Runtime | On / Off: shows Motor time, Grinds and Reset counter | Off |
+| | Secret feature | On / Off | Off |
+| **System** | Reset settings (profiles are kept) | | |
 
 ### Speed vs power
 
@@ -287,7 +319,10 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
   - the motor starting from the external switch while a finger is on the screen
   - pause and resume (frozen timers, auto-stop, soft restart) and the jam button (tap, hold, slide off, 30 s cap, mid-grind)
   - soft stop: stop, pause, and the end of timed and profile runs ramp out; BOOT/PWR and jam clearing cut straight to neutral; resuming or restarting part-way through a ramp-out carries on smoothly
-  - grind profiles: hidden until Experimental is on, each step's speed and timing, skipped and 0% steps, pause and jam mid-profile, the speed-then-time step editor, and moving settings saved by older firmware
+  - grind profiles: hidden until switched on, the Profiles group at the top, new profiles, adding, cancelling and removing steps, the 8-profile and 10-step limits, Use and Delete, numbering, each step's speed and timing, 0% steps, pause and jam mid-profile, surviving a restart and a reset, and moving settings saved by older firmware
+  - purge forward and reverse (full power, length, passing neutral, the PURGE pill, stop), and no purge after an early stop or a Manual grind
+  - smooth steps' glide, the runtime counter (counting, saving, surviving a reset, Reset counter) and the secret feature
+  - LVGL memory with every profile full of steps (the worst case on the board without PSRAM). Settings pages are built when opened and freed after, so only one takes up memory at a time.
   - screen saving (dim, switch off, a waking touch doesn't press anything, never while running)
 - **Monkey test:** thousands of random taps, drags, long presses, double-taps and start-switch events across all screens. Every 5 ms it checks that:
   - the motor never reverses without passing neutral
@@ -298,7 +333,7 @@ It needs lvgl 9.2.2 in `~/Documents/Arduino/libraries/lvgl`. If yours is somewhe
   - the ESC pulse stays in range
   - nothing runs while the ESC is arming
   - a running motor is always shown on the home screen
-  - settings stay within their ranges
+  - settings and profiles stay within their ranges
   - the UI can always get back home
 
   For a longer soak, run `make -C tests monkey` (40 seeds × 2000 actions per board).

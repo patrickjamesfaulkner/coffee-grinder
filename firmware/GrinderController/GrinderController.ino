@@ -50,10 +50,10 @@ static void handleInputs() {
   // On-board BOOT button (and PWR, on boards that have one): hardware STOP, always
   // active, and straight to neutral with no soft stop
   const int boot = poll(bootBtn);
-  if (boot == 1) motor::stopNow(STOP_USER);
+  if (boot == 1) motor::stopNow(STOP_HARD);
   static bool pwrHeld = false;
   const bool pwr = displayPwrKey();
-  if (pwr && !pwrHeld) motor::stopNow(STOP_USER);
+  if (pwr && !pwrHeld) motor::stopNow(STOP_HARD);
 
   // Optional external switch (e.g. portafilter microswitch) to GND
   const int ext = poll(extSwitch);

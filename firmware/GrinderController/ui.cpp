@@ -65,8 +65,11 @@ static lv_obj_t *scrSettings, *settingsList;
 static int curPage = -1;   // settings page on screen, -1 = the group list
 
 static lv_obj_t *scrEdit, *edArc, *edTitle, *edValue, *edUnit, *edDoneLbl;
-static int edField = 0;
-static int edNext = -1;   // chained editor: a profile step's speed, then its time
+static const NumField* edF = nullptr;   // limits and units of the value being edited
+static int* edTarget = nullptr;          // where the value is saved
+static int edMin = 0;
+static void (*edAfter)() = nullptr;      // runs after done instead of going back (a step's speed -> its time)
+static char edTitleBuf[24];
 static int edVal = 0;
 static int edRepeat = 0;
 static lv_obj_t* edReturn = nullptr;
@@ -77,6 +80,9 @@ static int chKind = 0;
 static lv_obj_t* scrAccent;
 
 static lv_obj_t* scrConfirm;
+
+static lv_obj_t* scrSplash;
+static uint32_t splashUntil = 0;
 
 static const char* msgText = nullptr;
 static uint32_t msgUntil = 0;
@@ -103,20 +109,27 @@ static void fmtTime(char* buf, size_t n, uint32_t ms) {
   else snprintf(buf, n, "%u:%02u", (unsigned)(ms / 60000), (unsigned)((ms / 1000) % 60));
 }
 
-static void fmtField(char* buf, size_t n, int id, int v, bool withUnit) {
-  const NumField& f = NUM_FIELDS[id];
+// Longer spans for the runtime counter: "45 s", "12m 05s", "3h 07m"
+static void fmtDuration(char* buf, size_t n, uint32_t ms) {
+  const uint32_t sec = ms / 1000;
+  if (sec < 60) snprintf(buf, n, "%u s", (unsigned)sec);
+  else if (sec < 3600) snprintf(buf, n, "%um %02us", (unsigned)(sec / 60), (unsigned)(sec % 60));
+  else snprintf(buf, n, "%uh %02um", (unsigned)(sec / 3600), (unsigned)((sec / 60) % 60));
+}
+
+static void fmtField(char* buf, size_t n, const NumField& f, int v, bool withUnit) {
   const char* unit = withUnit ? f.unit : "";
   const char* sep = (unit[0] && strcmp(unit, "%") != 0) ? " " : "";
   if (f.decimals) snprintf(buf, n, "%d.%d%s%s", v / 10, v % 10, sep, unit);
   else snprintf(buf, n, "%d%s%s", v, sep, unit);
 }
 
-static const char* unitLong(int id) {
-  const char* u = NUM_FIELDS[id].unit;
+static const char* unitLong(const NumField& f) {
+  const char* u = f.unit;
   if (!strcmp(u, "s")) return "SECONDS";
   if (!strcmp(u, "%")) return "PERCENT";
   if (!strcmp(u, "us")) return "MICROSECONDS";
-  if (id == F_JAM_CYCLES) return "CYCLES";
+  if (&f == &NUM_FIELDS[F_JAM_CYCLES]) return "CYCLES";
   return "";
 }
 
@@ -161,11 +174,15 @@ static void abandonTouch() {
   }
 }
 
+static void leftScreen(lv_obj_t* scr);
+
 static void showScreen(lv_obj_t* scr) {
   if (scr == curScr) return;
+  lv_obj_t* prev = curScr;
   curScr = scr;
   guardInput(GUARD_SCREEN_MS);
   lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_FADE_IN, 120, 0, false);
+  if (prev) leftScreen(prev);
 }
 
 static lv_obj_t* makeScreen() {
@@ -386,10 +403,11 @@ static void applyAccent() {
 // ---------------------------------------------------------------------------
 // Home screen
 // ---------------------------------------------------------------------------
-static void openEditor(int field, lv_obj_t* returnTo, int next = -1);
+static void openEditor(const NumField* f, lv_obj_t* returnTo, int* target = nullptr, const char* title = nullptr,
+                       void (*after)() = nullptr, bool next = false, int minV = -1);
 static void openSettings(int focusPage = -1);
 static void openPage(int page, bool fromHome = false, int focusRow = 0);
-static int expPage();
+static void openProfile(int i, bool fromHome = false);
 
 static void showMessage(const char* text) {
   msgText = text;
@@ -402,7 +420,7 @@ static void showMessage(const char* text) {
 static void refreshSpeed() {
   const bool busy = motor::busy();
   const bool profile = (busy ? motor::activeMode() : settings.mode) == MODE_PROFILE;
-  const int pct = profile ? profilePct(busy ? motor::profileStep() : 0) : settings.speedPct;
+  const int pct = profile ? (busy ? motor::stepPct() : activeProfile().steps[0].pct) : settings.speedPct;
   homeDial.locked = profile;
   if (lv_arc_get_value(arcSpeed) != pct) lv_arc_set_value(arcSpeed, pct);
   char buf[8];
@@ -453,7 +471,7 @@ static void onJam(lv_event_t* e) {
 
 static void onModeTap(lv_event_t*) {
   if (motor::busy()) return;
-  settings.mode = (settings.mode + 1) % modeCount();   // Profile only when experimental is on
+  settings.mode = (settings.mode + 1) % modeCount();   // Profile only when profiles are on
   msgText = nullptr;
   settingsSave();
 }
@@ -461,9 +479,9 @@ static void onModeTap(lv_event_t*) {
 static void onTimeTap(lv_event_t*) {
   if (grinding()) { motor::pause(); return; }   // a big target to pause quickly
   if (motor::busy() || !motor::armed()) return;
-  if (settings.mode == MODE_TIMED) openEditor(F_TIMED, scrHome);
-  else if (settings.mode == MODE_PROFILE) openPage(expPage(), true, 1);   // the profile's steps
-  else openEditor(F_AUTOSTOP, scrHome);
+  if (settings.mode == MODE_TIMED) openEditor(&NUM_FIELDS[F_TIMED], scrHome);
+  else if (settings.mode == MODE_PROFILE) openProfile(settings.activeProfile, true);   // its steps
+  else openEditor(&NUM_FIELDS[F_AUTOSTOP], scrHome);
 }
 
 static void onGear(lv_event_t*) {
@@ -560,8 +578,15 @@ static void homeRefresh() {
     setText(lblMode, "JAM CLEAR");
   } else if (motor::isPaused()) {
     setText(lblMode, "PAUSED");
+  } else if (motor::isPurging()) {
+    setText(lblMode, "PURGE");
   } else if (!busy && msgText && (int32_t)(msgUntil - millis()) > 0) {
     setText(lblMode, msgText);
+  } else if (mode == MODE_PROFILE) {
+    char name[16];
+    profileName(activeProfile(), name, sizeof name);
+    upperCopy(buf, sizeof buf, name);
+    setText(lblMode, buf);
   } else {
     upperCopy(buf, sizeof buf, modeName(mode));
     setText(lblMode, buf);
@@ -574,9 +599,9 @@ static void homeRefresh() {
     setText(lblTime, buf);
     setText(lblUnit, "CYCLE");
   } else if (mode == MODE_PROFILE) {
-    fmtTime(buf, sizeof buf, busy ? motor::remainingMs() + 99 : profileTotalMs());
+    fmtTime(buf, sizeof buf, busy ? motor::remainingMs() + 99 : profileTotalMs(activeProfile()));
     setText(lblTime, buf);
-    const int n = profileStepCount();
+    const int n = activeProfile().count;
     if (busy) snprintf(buf, sizeof buf, "STEP %d/%d", motor::step(), motor::steps());
     else snprintf(buf, sizeof buf, "%d STEP%s", n, n == 1 ? "" : "S");
     setText(lblUnit, buf);
@@ -592,7 +617,7 @@ static void homeRefresh() {
 
   // Middle: start (idle), pause (grinding), resume (paused). Greyed while arming or clearing.
   const bool showPause = grinding() || jam;
-  if (ph == PH_ARMING || jam) lv_obj_add_state(btnStart, LV_STATE_DISABLED);
+  if (ph == PH_ARMING || jam || motor::isPurging()) lv_obj_add_state(btnStart, LV_STATE_DISABLED);
   else lv_obj_remove_state(btnStart, LV_STATE_DISABLED);
   if (showPause) lv_obj_add_state(btnStart, LV_STATE_CHECKED);
   else lv_obj_remove_state(btnStart, LV_STATE_CHECKED);
@@ -628,24 +653,39 @@ static void goHome() {
 // Settings: a list of groups, each opening its own page
 // ---------------------------------------------------------------------------
 enum ItemKind {
-  IK_NUM, IK_MODE, IK_EXTSW, IK_JAMREV, IK_DIR, IK_ACCENT, IK_EXP, IK_STEP,
-  IK_ACT_JAM, IK_ACT_RESET, IK_BACK, IK_INFO, IK_PAGE
+  IK_NUM, IK_MODE, IK_EXTSW, IK_PURGE, IK_JAMREV, IK_DIR, IK_ACCENT, IK_TOGGLE, IK_STAT,
+  IK_PROFILE, IK_NEW_PROFILE, IK_USE_PROFILE, IK_STEP, IK_ADD_STEP, IK_DEL_PROFILE,
+  IK_ACT_JAM, IK_ACT_RESET, IK_RESET_COUNTER, IK_BACK, IK_INFO, IK_PAGE
+};
+
+// On/Off switches (IK_TOGGLE rows; field indexes this table)
+enum { T_PROFILES, T_SMOOTH, T_RUNTIME, T_SECRET };
+static int Settings::* const TOGGLES[] = {
+  &Settings::profilesOn, &Settings::smoothSteps, &Settings::runtimeOn, &Settings::secret,
 };
 
 struct MenuItem {
   ItemKind kind;
-  int field = 0;               // NumField id, page index for IK_PAGE, step index for IK_STEP
+  int field = 0;               // NumField id, page index for IK_PAGE, profile, step, toggle or stat index
   const char* label = nullptr;
   lv_obj_t* value = nullptr;
   lv_obj_t* row = nullptr;
 };
 
+static constexpr int PG_PROFILES = 0;   // first in the group list, while profiles are on
+
 // Rows that only apply to one grind mode are hidden in the others, and the
-// profile steps only show while experimental options are on
+// experimental extras only show while the feature they belong to is on
 static bool rowVisible(const MenuItem& m) {
-  if (m.kind == IK_STEP) return settings.experimental;
-  if (m.kind == IK_NUM && m.field == F_TIMED) return settings.mode == MODE_TIMED;
-  return true;
+  switch (m.kind) {
+    case IK_PAGE:          return m.field != PG_PROFILES || settings.profilesOn;
+    case IK_NUM:           return m.field == F_TIMED ? settings.mode == MODE_TIMED
+                                : m.field == F_PURGE_TIME ? settings.purge != PURGE_OFF : true;
+    case IK_TOGGLE:        return m.field != T_SMOOTH || settings.profilesOn;
+    case IK_STAT:
+    case IK_RESET_COUNTER: return settings.runtimeOn;
+    default:               return true;
+  }
 }
 
 static MenuItem grindItems[] = {
@@ -679,13 +719,19 @@ static MenuItem escItems[] = {
   { IK_NUM, F_ESC_DEADBAND },
 };
 static MenuItem expItems[] = {
-  { IK_EXP,  0, "Experimental" },
-  { IK_STEP, 0, "Step 1" },
-  { IK_STEP, 1, "Step 2" },
-  { IK_STEP, 2, "Step 3" },
-  { IK_STEP, 3, "Step 4" },
-  { IK_STEP, 4, "Step 5" },
+  { IK_TOGGLE,        T_PROFILES, "Profiles" },
+  { IK_TOGGLE,        T_SMOOTH,   "Smooth steps" },
+  { IK_PURGE,         0,          "Purge" },
+  { IK_NUM,           F_PURGE_TIME },
+  { IK_TOGGLE,        T_RUNTIME,  "Runtime" },
+  { IK_STAT,          0,          "Motor time" },
+  { IK_STAT,          1,          "Grinds" },
+  { IK_RESET_COUNTER, 0,          "Reset counter" },
+  { IK_TOGGLE,        T_SECRET,   "Secret feature" },
 };
+// The two profile pages work out their rows each time they open (see buildPage)
+static MenuItem profileListItems[MAX_PROFILES + 1];
+static MenuItem profileItems[MAX_STEPS + 3];
 static MenuItem systemItems[] = {
   { IK_ACT_RESET, 0, "Reset settings" },
   { IK_INFO,      0, "Firmware v" FIRMWARE_VERSION },
@@ -701,57 +747,74 @@ struct MenuPage {
 };
 #define MENU_PAGE(title, hint, items) { title, hint, items, (int)(sizeof(items) / sizeof(items[0])), nullptr, nullptr }
 static MenuPage pages[] = {
+  { "Profiles", "Choose, add, edit", profileListItems, 0, nullptr, nullptr },
   MENU_PAGE("Grind",      "Mode, run time",      grindItems),
   MENU_PAGE("Motor",      "Direction, power",    motorItems),
   MENU_PAGE("Jam clear",  "Unjam now, timing",   jamItems),
   MENU_PAGE("Display",    "Colour, brightness",  displayItems),
   MENU_PAGE("ESC signal", "Calibration",         escItems),
-  MENU_PAGE("Experimental", "Grind profiles",    expItems),
+  MENU_PAGE("Experimental", "Try new features",  expItems),
   MENU_PAGE("System",     "Reset, version",      systemItems),
+  { "Profile", nullptr, profileItems, 0, nullptr, nullptr },   // one profile: opened from Profiles, not listed
 };
 static constexpr int PAGE_COUNT = sizeof(pages) / sizeof(pages[0]);
-static MenuItem pageLinks[PAGE_COUNT];
+static constexpr int PG_PROFILE = PAGE_COUNT - 1;
+static constexpr int LISTED_PAGES = PAGE_COUNT - 1;   // pages with a row in the group list
+static MenuItem pageLinks[LISTED_PAGES];
 static MenuItem backItem = { IK_BACK, 0, LV_SYMBOL_LEFT "  Back" };
 static constexpr uint32_t FIRST_ROW = 2;   // list children: header, Back, then rows
 
-static int expPage() {
-  for (int p = 0; p < PAGE_COUNT; p++) if (pages[p].items == expItems) return p;
-  return 0;
-}
+static int edProfile = 0;     // profile on the Profile page
+static int edStep = 0;        // step being edited
+static int lastRow = 0;       // row last tapped on a page: where to come back to
 
 static void openChoice(int kind);
 static void openAccent();
-static void openConfirm();
+static void openConfirm(const char* text, const char* ok, void (*action)());
+
+static void refreshItem(MenuItem& m) {
+  char buf[24];
+  if (m.row) {
+    if (rowVisible(m)) lv_obj_remove_flag(m.row, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(m.row, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (!m.value) return;
+  switch (m.kind) {
+    case IK_NUM:    fmtField(buf, sizeof buf, NUM_FIELDS[m.field], settings.*(NUM_FIELDS[m.field].field), true); break;
+    case IK_MODE:   snprintf(buf, sizeof buf, "%s", modeName(settings.mode)); break;
+    case IK_EXTSW:  snprintf(buf, sizeof buf, "%s", extSwitchName(settings.extSwitch)); break;
+    case IK_JAMREV: snprintf(buf, sizeof buf, "%s", settings.jamReverse ? "On" : "Off"); break;
+    case IK_DIR:    snprintf(buf, sizeof buf, "%s", settings.invertDir ? "On" : "Off"); break;
+    case IK_PURGE:  snprintf(buf, sizeof buf, "%s", purgeName(settings.purge)); break;
+    case IK_TOGGLE: snprintf(buf, sizeof buf, "%s", settings.*TOGGLES[m.field] ? "On" : "Off"); break;
+    case IK_STAT:
+      if (m.field == 1) snprintf(buf, sizeof buf, "%u", (unsigned)counters.grinds);
+      else fmtDuration(buf, sizeof buf, counters.motorMs);
+      break;
+    case IK_PROFILE: {   // total time, ticked if it's the one Profile mode runs
+      char t[12];
+      const uint32_t ms = profileTotalMs(profiles.list[m.field]);
+      fmtTime(t, sizeof t, ms);
+      snprintf(buf, sizeof buf, "%s%s%s", m.field == settings.activeProfile ? LV_SYMBOL_OK "  " : "", t,
+               ms < 60000 ? " s" : "");
+      break;
+    }
+    case IK_STEP: {      // "30% 10.0 s"
+      const ProfileStep& st = profiles.list[edProfile].steps[m.field];
+      char t[12];
+      fmtField(t, sizeof t, STEP_TIME_FIELD, st.ds, true);
+      snprintf(buf, sizeof buf, "%d%% %s", st.pct, t);
+      break;
+    }
+    default: return;
+  }
+  setText(m.value, buf);
+}
 
 static void refreshMenuValues() {
-  char buf[24];
-  for (int p = 0; p < PAGE_COUNT; p++) {
-    for (int i = 0; i < pages[p].count; i++) {
-      MenuItem& m = pages[p].items[i];
-      if (m.row) {
-        if (rowVisible(m)) lv_obj_remove_flag(m.row, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(m.row, LV_OBJ_FLAG_HIDDEN);
-      }
-      if (!m.value) continue;
-      switch (m.kind) {
-        case IK_NUM:    fmtField(buf, sizeof buf, m.field, settings.*(NUM_FIELDS[m.field].field), true); break;
-        case IK_MODE:   snprintf(buf, sizeof buf, "%s", modeName(settings.mode)); break;
-        case IK_EXTSW:  snprintf(buf, sizeof buf, "%s", extSwitchName(settings.extSwitch)); break;
-        case IK_JAMREV: snprintf(buf, sizeof buf, "%s", settings.jamReverse ? "On" : "Off"); break;
-        case IK_DIR:    snprintf(buf, sizeof buf, "%s", settings.invertDir ? "On" : "Off"); break;
-        case IK_EXP:    snprintf(buf, sizeof buf, "%s", settings.experimental ? "On" : "Off"); break;
-        case IK_STEP: {   // "30% 10.0 s", or Off when it has no time
-          if (!profileDs(m.field)) { snprintf(buf, sizeof buf, "Off"); break; }
-          char t[12];
-          fmtField(t, sizeof t, stepTimeField(m.field), profileDs(m.field), true);
-          snprintf(buf, sizeof buf, "%d%% %s", profilePct(m.field), t);
-          break;
-        }
-        default: continue;
-      }
-      setText(m.value, buf);
-    }
-  }
+  for (MenuItem& m : pageLinks) refreshItem(m);
+  for (int p = 0; p < PAGE_COUNT; p++)
+    for (int i = 0; i < pages[p].count; i++) refreshItem(pages[p].items[i]);
 }
 
 // Fade rows towards the top and bottom of the round screen
@@ -765,8 +828,8 @@ static void fadeRows(lv_obj_t* list) {
     lv_area_t a;
     lv_obj_get_coords(c, &a);
     const int32_t d = LV_ABS((a.y1 + a.y2) / 2 - cy);
-    const int32_t opa = d >= S(115) ? 30 : 255 - d * 225 / S(115);
-    lv_obj_set_style_opa(c, (lv_opa_t)opa, 0);
+    const lv_opa_t opa = (lv_opa_t)(d >= S(115) ? 30 : 255 - d * 225 / S(115));
+    if (lv_obj_get_style_opa(c, 0) != opa) lv_obj_set_style_opa(c, opa, 0);   // unchanged rows aren't redrawn
   }
 }
 
@@ -776,6 +839,7 @@ static void centreOn(lv_obj_t* list, uint32_t childIndex) {
   lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
   lv_obj_update_layout(list);
   lv_obj_t* c = lv_obj_get_child(list, childIndex);
+  while (c && childIndex > 1 && lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) c = lv_obj_get_child(list, --childIndex);
   if (c) {
     lv_area_t la, ca;
     lv_obj_get_coords(list, &la);
@@ -794,8 +858,17 @@ static void onMenuScroll(lv_event_t* e) {
 // (and so does back from a page that was opened from the home screen)
 static void menuBack() {
   if (curPage < 0 || pageFromHome) goHome();
+  else if (curPage == PG_PROFILE) openPage(PG_PROFILES, false, edProfile);   // back to the list, on this profile
   else openSettings(curPage);
 }
+
+static void newProfile();
+static void useProfile();
+static void editStep(int s);
+static void addStep();
+static void confirmDeleteProfile();
+static void resetSettings();
+static void resetCounter();
 
 // Re-show the page after a change that hides or shows rows
 static void refreshPage() {
@@ -806,19 +879,29 @@ static void refreshPage() {
 
 static void onMenuClick(lv_event_t* e) {
   MenuItem* m = static_cast<MenuItem*>(lv_event_get_user_data(e));
+  if (curPage >= 0)
+    for (int i = 0; i < pages[curPage].count; i++)
+      if (&pages[curPage].items[i] == m) lastRow = i;
   switch (m->kind) {
-    case IK_BACK:      menuBack(); break;
-    case IK_PAGE:      openPage(m->field); break;
-    case IK_NUM:       openEditor(m->field, pages[curPage].scr); break;
+    case IK_BACK:        menuBack(); break;
+    case IK_PAGE:        openPage(m->field); break;
+    case IK_NUM:         openEditor(&NUM_FIELDS[m->field], pages[curPage].scr); break;
     case IK_MODE:
-    case IK_EXTSW:     openChoice(m->kind); break;
-    case IK_JAMREV:    settings.jamReverse ^= 1; settingsSave(); refreshMenuValues(); break;
-    case IK_DIR:       settings.invertDir ^= 1; settingsSave(); refreshMenuValues(); break;
-    case IK_EXP:       settings.experimental ^= 1; settingsSave(); refreshPage(); break;   // off: Profile -> Manual
-    case IK_STEP:      openEditor(stepPctField(m->field), pages[curPage].scr, stepTimeField(m->field)); break;
-    case IK_ACCENT:    openAccent(); break;
-    case IK_ACT_JAM:   goHome(); motor::startJamClear(); break;
-    case IK_ACT_RESET: openConfirm(); break;
+    case IK_EXTSW:
+    case IK_PURGE:       openChoice(m->kind); break;
+    case IK_JAMREV:      settings.jamReverse ^= 1; settingsSave(); refreshMenuValues(); break;
+    case IK_DIR:         settings.invertDir ^= 1; settingsSave(); refreshMenuValues(); break;
+    case IK_TOGGLE:      settings.*TOGGLES[m->field] ^= 1; settingsSave(); refreshPage(); break;   // profiles off: Manual
+    case IK_PROFILE:     openProfile(m->field); break;
+    case IK_NEW_PROFILE: newProfile(); break;
+    case IK_USE_PROFILE: useProfile(); break;
+    case IK_STEP:        editStep(m->field); break;
+    case IK_ADD_STEP:    addStep(); break;
+    case IK_DEL_PROFILE: confirmDeleteProfile(); break;
+    case IK_ACCENT:      openAccent(); break;
+    case IK_ACT_JAM:     goHome(); motor::startJamClear(); break;
+    case IK_ACT_RESET:   openConfirm("Reset all settings\nto defaults?", "Reset", resetSettings); break;
+    case IK_RESET_COUNTER: openConfirm("Reset the runtime\ncounter to zero?", "Reset", resetCounter); break;
     default: break;
   }
 }
@@ -894,9 +977,13 @@ static void addRow(lv_obj_t* list, MenuItem& m) {
     return;
   }
 
-  if (m.kind == IK_BACK || m.kind == IK_ACT_JAM || m.kind == IK_ACT_RESET) {
+  // Actions: centred, the ones that go somewhere new in the accent colour
+  const bool accentAction = m.kind == IK_ACT_JAM || m.kind == IK_NEW_PROFILE || m.kind == IK_USE_PROFILE ||
+                            m.kind == IK_ADD_STEP;
+  if (accentAction || m.kind == IK_BACK || m.kind == IK_ACT_RESET || m.kind == IK_RESET_COUNTER ||
+      m.kind == IK_DEL_PROFILE) {
     lv_obj_center(name);
-    if (m.kind == IK_ACT_JAM) lv_obj_add_style(name, &stAccentText, 0);
+    if (accentAction) lv_obj_add_style(name, &stAccentText, 0);
     return;
   }
   lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, 0);
@@ -917,70 +1004,211 @@ static void addRow(lv_obj_t* list, MenuItem& m) {
   lv_obj_align(m.value, LV_ALIGN_RIGHT_MID, 0, 0);
 }
 
+// A page's header, Back, then its rows
+static void fillPage(int p) {
+  MenuPage& pg = pages[p];
+  char title[24];
+  upperCopy(title, sizeof title, pg.title);
+  addLabel(pg.list, title, true);
+  addRow(pg.list, backItem);
+  for (int i = 0; i < pg.count; i++) addRow(pg.list, pg.items[i]);
+}
+
+// Pages are built when they open and their rows freed after leaving, so only one
+// page at a time takes up LVGL memory (it's tight on the board without PSRAM).
+// The two profile pages also work out their rows from the profiles each time.
+// Never rebuilt while on screen: a row mustn't be deleted in its own click handler.
+static char profileNames[MAX_PROFILES][16];
+static char profileTitle[16];
+static const char* const STEP_LABELS[MAX_STEPS] = {
+  "Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6", "Step 7", "Step 8", "Step 9", "Step 10",
+};
+
+// Done just after the current event, as the tap that left may be on one of its rows
+static void emptyPage(void* ud) {
+  MenuPage& pg = pages[(int)(intptr_t)ud];
+  if (curScr == pg.scr) return;   // back on it already
+  for (int i = 0; i < pg.count; i++) pg.items[i].row = pg.items[i].value = nullptr;
+  lv_obj_clean(pg.list);
+}
+
+static void leftScreen(lv_obj_t* scr) {
+  for (int p = 0; p < PAGE_COUNT; p++)
+    if (scr == pages[p].scr) lv_async_call(emptyPage, (void*)(intptr_t)p);
+}
+
+static void buildPage(int page) {
+  MenuPage& pg = pages[page];
+  lv_obj_clean(pg.list);
+  int n = 0;
+  if (page == PG_PROFILES) {
+    for (int i = 0; i < profiles.count; i++) {
+      profileName(profiles.list[i], profileNames[i], sizeof profileNames[i]);
+      pg.items[n++] = { IK_PROFILE, i, profileNames[i] };
+    }
+    if (profiles.count < MAX_PROFILES) pg.items[n++] = { IK_NEW_PROFILE, 0, LV_SYMBOL_PLUS "  New profile" };
+    pg.count = n;
+  } else if (page == PG_PROFILE) {
+    const Profile& p = profiles.list[edProfile];
+    profileName(p, profileTitle, sizeof profileTitle);
+    pg.title = profileTitle;
+    pg.items[n++] = { IK_USE_PROFILE, 0, "Use this profile" };
+    for (int s = 0; s < p.count; s++) pg.items[n++] = { IK_STEP, s, STEP_LABELS[s] };
+    if (p.count < MAX_STEPS) pg.items[n++] = { IK_ADD_STEP, 0, LV_SYMBOL_PLUS "  Add step" };
+    if (profiles.count > 1) pg.items[n++] = { IK_DEL_PROFILE, 0, "Delete profile" };
+    pg.count = n;
+  }
+  fillPage(page);
+}
+
 static void buildSettings() {
   scrSettings = makeMenu(&settingsList);
   addLabel(settingsList, "SETTINGS", true);
   addRow(settingsList, backItem);
-  for (int p = 0; p < PAGE_COUNT; p++) {
+  for (int p = 0; p < LISTED_PAGES; p++) {
     pageLinks[p] = { IK_PAGE, p, pages[p].title };
     addRow(settingsList, pageLinks[p]);
   }
 
-  for (int p = 0; p < PAGE_COUNT; p++) {
-    MenuPage& pg = pages[p];
-    pg.scr = makeMenu(&pg.list);
-    char title[24];
-    upperCopy(title, sizeof title, pg.title);
-    addLabel(pg.list, title, true);
-    addRow(pg.list, backItem);
-    for (int i = 0; i < pg.count; i++) addRow(pg.list, pg.items[i]);
-  }
+  for (int p = 0; p < PAGE_COUNT; p++) pages[p].scr = makeMenu(&pages[p].list);   // filled when opened
   refreshMenuValues();
 }
 
-// Group list, with the group we came from (or the first one) in the middle
+// Group list, with the group we came from (or the first one showing) in the middle
 static void openSettings(int focusPage) {
   curPage = -1;
   pageFromHome = false;
+  refreshMenuValues();                 // the Profiles group comes and goes
   showScreen(scrSettings);
-  centreOn(settingsList, FIRST_ROW + (focusPage < 0 ? 0 : focusPage));
+  if (focusPage < 0) focusPage = settings.profilesOn ? PG_PROFILES : PG_PROFILES + 1;
+  centreOn(settingsList, FIRST_ROW + focusPage);
 }
 
 static void openPage(int page, bool fromHome, int focusRow) {
   curPage = page;
   pageFromHome = fromHome;
+  buildPage(page);
   refreshMenuValues();
   showScreen(pages[page].scr);
-  centreOn(pages[page].list, FIRST_ROW + focusRow);
+  centreOn(pages[page].list, FIRST_ROW + constrain(focusRow, 0, pages[page].count - 1));
+}
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+static void backToMenu();
+
+static void openProfile(int i, bool fromHome) {
+  edProfile = i;
+  openPage(PG_PROFILE, fromHome, fromHome ? 1 : 0);   // from home: straight to the steps
+}
+
+static void newProfile() {
+  const int i = profileAdd();
+  if (i < 0) return;
+  profilesSave();
+  settingsSave();          // the active profile's index may have moved
+  openProfile(i);
+}
+
+static void useProfile() {
+  settings.activeProfile = edProfile;
+  settings.mode = MODE_PROFILE;
+  settingsSave();
+  goHome();
+}
+
+// Editing a step: its speed, then (arrow) its time. A time of 0 removes it.
+// A new step is edited on the side and only joins the profile once its time is
+// set, so a run started half-way through (by the start switch) never sees it.
+static ProfileStep newStep;
+static bool stepAdding = false;
+
+static ProfileStep& editedStep() { return stepAdding ? newStep : profiles.list[edProfile].steps[edStep]; }
+
+static void editStepTime();
+static void finishStep();
+
+static void editStepSpeed() {
+  snprintf(edTitleBuf, sizeof edTitleBuf, "Step %d speed", edStep + 1);
+  openEditor(&STEP_PCT_FIELD, pages[PG_PROFILE].scr, &editedStep().pct, edTitleBuf, editStepTime, true);
+}
+
+static void editStepTime() {
+  if (!stepAdding) profilesSave();   // the new speed stays even if the time is cancelled
+  const Profile& p = profiles.list[edProfile];
+  snprintf(edTitleBuf, sizeof edTitleBuf, "Step %d time", edStep + 1);
+  openEditor(&STEP_TIME_FIELD, pages[PG_PROFILE].scr, &editedStep().ds, edTitleBuf, finishStep, false,
+             (stepAdding || p.count > 1) ? 0 : 1);   // a profile's only step can't be removed
+}
+
+static void finishStep() {
+  Profile& p = profiles.list[edProfile];
+  if (stepAdding) {
+    if (newStep.ds > 0 && p.count < MAX_STEPS) p.steps[p.count++] = newStep;
+  } else if (p.steps[edStep].ds == 0) {
+    profileRemoveStep(p, edStep);
+  }
+  stepAdding = false;
+  profilesSave();
+  backToMenu();
+}
+
+static void editStep(int s) {
+  stepAdding = false;
+  edStep = s;
+  editStepSpeed();
+}
+
+static void addStep() {
+  const Profile& p = profiles.list[edProfile];
+  if (p.count >= MAX_STEPS) return;
+  newStep = p.steps[p.count - 1];   // starts as a copy of the last step
+  stepAdding = true;
+  edStep = p.count;
+  editStepSpeed();
+}
+
+static char confirmText[32];
+
+static void deleteProfile() {
+  profileDelete(edProfile);
+  profilesSave();
+  settingsSave();          // the active profile's index may have moved
+  edProfile = min(edProfile, profiles.count - 1);
+  openPage(PG_PROFILES, false, edProfile);
+}
+
+static void confirmDeleteProfile() {
+  char name[16];
+  profileName(profiles.list[edProfile], name, sizeof name);
+  snprintf(confirmText, sizeof confirmText, "Delete %s?", name);
+  openConfirm(confirmText, "Delete", deleteProfile);
 }
 
 // Back to the page an editor or picker was opened from
 static void backToMenu() {
-  if (curPage < 0) { openSettings(-1); return; }
-  refreshMenuValues();
-  showScreen(pages[curPage].scr);
-  lv_obj_update_layout(pages[curPage].list);
-  fadeRows(pages[curPage].list);
+  if (curPage < 0) openSettings(-1);
+  else openPage(curPage, pageFromHome, lastRow);   // rebuilt, on the row last tapped
 }
 
 // ---------------------------------------------------------------------------
 // Number editor (dial + / - and done)
 // ---------------------------------------------------------------------------
 static void edSet(int v, bool moveArc) {
-  const NumField& f = NUM_FIELDS[edField];
-  v = constrain(v, f.min, f.max);
-  v = f.min + ((v - f.min + f.step / 2) / f.step) * f.step;
+  const NumField& f = *edF;
+  v = constrain(v, edMin, f.max);
+  v = edMin + ((v - edMin + f.step / 2) / f.step) * f.step;
   if (v > f.max) v = f.max;
   edVal = v;
   if (moveArc) lv_arc_set_value(edArc, v);
   char buf[16];
-  fmtField(buf, sizeof buf, edField, v, false);
+  fmtField(buf, sizeof buf, f, v, false);
   setText(edValue, buf);
-  const bool stepField = edField >= F_STEP1_PCT && edField <= F_STEP5_TIME;
-  const bool isTime = (edField - F_STEP1_TIME) % 2 == 0;
-  if (stepField && v == 0) setText(edUnit, isTime ? "STEP OFF" : "MOTOR OFF");
-  else setText(edUnit, unitLong(edField));
-  if (edField == F_BRIGHTNESS) displaySetBrightness(v);   // live preview
+  if (v == 0 && &f == &STEP_TIME_FIELD) setText(edUnit, "REMOVES STEP");
+  else if (v == 0 && &f == &STEP_PCT_FIELD) setText(edUnit, "MOTOR OFF");
+  else setText(edUnit, unitLong(f));
+  if (&f == &NUM_FIELDS[F_BRIGHTNESS]) displaySetBrightness(v);   // live preview
 }
 
 
@@ -990,7 +1218,7 @@ static void onEdStep(lv_event_t* e) {
   if (code == LV_EVENT_PRESSED) { edRepeat = 0; return; }
   int mult = 1;
   if (code == LV_EVENT_LONG_PRESSED_REPEAT) mult = (++edRepeat > 15) ? 10 : 1;
-  edSet(edVal + dir * mult * NUM_FIELDS[edField].step, true);
+  edSet(edVal + dir * mult * edF->step, true);
 }
 
 static void edLeave() {
@@ -1000,9 +1228,9 @@ static void edLeave() {
 }
 
 static void onEdDone(lv_event_t*) {
-  settings.*(NUM_FIELDS[edField].field) = edVal;
-  settingsSave();
-  if (edNext >= 0) openEditor(edNext, edReturn);   // on to the step's time
+  *edTarget = edVal;
+  if (edF->field) settingsSave();   // profile steps are saved by their own flow
+  if (edAfter) edAfter();
   else edLeave();
 }
 
@@ -1040,20 +1268,23 @@ static void buildEditor() {
   edDoneLbl = lv_obj_get_child(done, 0);
 }
 
-// next >= 0: the done button becomes "next" and opens that field's editor
-static void openEditor(int field, lv_obj_t* returnTo, int next) {
-  edField = field;
+// A settings field, or (with target) any value with f's limits. after: runs on done
+// instead of going back; next: the done button shows an arrow, as another value follows.
+static void openEditor(const NumField* f, lv_obj_t* returnTo, int* target, const char* title,
+                       void (*after)(), bool next, int minV) {
+  edF = f;
+  edTarget = target ? target : &(settings.*(f->field));
   edReturn = returnTo;
-  edNext = next;
-  setText(edDoneLbl, next >= 0 ? LV_SYMBOL_RIGHT : LV_SYMBOL_OK);
+  edAfter = after;
+  edMin = minV >= 0 ? minV : f->min;
+  setText(edDoneLbl, next ? LV_SYMBOL_RIGHT : LV_SYMBOL_OK);
   // Editor to editor isn't a screen change, but a double tap on "next" mustn't also confirm the time
   if (curScr == scrEdit) guardInput(GUARD_SCREEN_MS);
-  const NumField& f = NUM_FIELDS[field];
   char buf[24];
-  upperCopy(buf, sizeof buf, f.title);
+  upperCopy(buf, sizeof buf, title ? title : f->title);
   lv_label_set_text(edTitle, buf);
-  lv_arc_set_range(edArc, f.min, f.max);
-  edSet(settings.*(f.field), true);
+  lv_arc_set_range(edArc, edMin, f->max);
+  edSet(*edTarget, true);
   showScreen(scrEdit);
 }
 
@@ -1063,6 +1294,7 @@ static void openEditor(int field, lv_obj_t* returnTo, int next) {
 static void onChoice(lv_event_t* e) {
   const int idx = (int)(intptr_t)lv_event_get_user_data(e);
   if (chKind == IK_MODE) settings.mode = idx;
+  else if (chKind == IK_PURGE) settings.purge = idx;
   else settings.extSwitch = idx;
   settingsSave();
   backToMenu();
@@ -1085,17 +1317,18 @@ static void buildChoice() {
   }
 }
 
-// Mode offers Manual and Timed, plus Profile while experimental options are on
+// Mode offers Manual and Timed, plus Profile while profiles are on
 static void openChoice(int kind) {
   chKind = kind;
-  const int current = (kind == IK_MODE) ? settings.mode : settings.extSwitch;
-  const int n = (kind == IK_MODE) ? modeCount() : EXT_COUNT;
-  lv_label_set_text(chTitle, kind == IK_MODE ? "MODE" : "START SWITCH");
+  const bool mode = kind == IK_MODE, purge = kind == IK_PURGE;
+  const int current = mode ? settings.mode : purge ? settings.purge : settings.extSwitch;
+  const int n = mode ? modeCount() : purge ? PURGE_COUNT : EXT_COUNT;
+  lv_label_set_text(chTitle, mode ? "MODE" : purge ? "PURGE" : "START SWITCH");
   for (int i = 0; i < 3; i++) {
     if (i >= n) { lv_obj_add_flag(chBtn[i], LV_OBJ_FLAG_HIDDEN); continue; }
     lv_obj_remove_flag(chBtn[i], LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(chBtn[i], LV_ALIGN_CENTER, 0, S(-30 + i * 48 + (3 - n) * 24));   // centred as a group
-    lv_label_set_text(chLbl[i], kind == IK_MODE ? modeName(i) : extSwitchName(i));
+    lv_label_set_text(chLbl[i], mode ? modeName(i) : purge ? purgeName(i) : extSwitchName(i));
     if (i == current) lv_obj_add_state(chBtn[i], LV_STATE_CHECKED);
     else lv_obj_remove_state(chBtn[i], LV_STATE_CHECKED);
   }
@@ -1313,13 +1546,26 @@ static void openAccent() {
 }
 
 // ---------------------------------------------------------------------------
-// Reset confirmation
+// Confirmation (reset settings, delete a profile)
 // ---------------------------------------------------------------------------
-static void onConfirmReset(lv_event_t*) {
+static lv_obj_t *cfText, *cfOkLbl;
+static void (*cfAction)() = nullptr;
+
+static void resetCounter() {
+  counters = {};
+  countersSave();
+  backToMenu();
+}
+
+static void resetSettings() {
   settingsReset();
   applyAccent();
   displaySetBrightness(settings.brightness);
   backToMenu();
+}
+
+static void onConfirmOk(lv_event_t*) {
+  if (cfAction) cfAction();
 }
 
 static void onConfirmCancel(lv_event_t*) { backToMenu(); }
@@ -1327,15 +1573,44 @@ static void onConfirmCancel(lv_event_t*) { backToMenu(); }
 static void buildConfirm() {
   scrConfirm = makeScreen();
   lv_obj_add_event_cb(scrConfirm, onSwipeBackToMenu, LV_EVENT_GESTURE, nullptr);
-  lv_obj_t* l = makeLabel(scrConfirm, FONT_16, "Reset all settings\nto defaults?", 0, -40);
-  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  cfText = makeLabel(scrConfirm, FONT_16, "", 0, -40);
+  lv_obj_set_style_text_align(cfText, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_t* cancel = makeButton(scrConfirm, 140, 40, "Cancel", FONT_16, false, onConfirmCancel);
   lv_obj_align(cancel, LV_ALIGN_CENTER, 0, S(14));
-  lv_obj_t* reset = makeButton(scrConfirm, 140, 40, "Reset", FONT_16, true, onConfirmReset);
-  lv_obj_align(reset, LV_ALIGN_CENTER, 0, S(62));
+  lv_obj_t* ok = makeButton(scrConfirm, 140, 40, "", FONT_16, true, onConfirmOk);
+  lv_obj_align(ok, LV_ALIGN_CENTER, 0, S(62));
+  cfOkLbl = lv_obj_get_child(ok, 0);
 }
 
-static void openConfirm() { showScreen(scrConfirm); }
+static void openConfirm(const char* text, const char* ok, void (*action)()) {
+  lv_label_set_text(cfText, text);
+  lv_label_set_text(cfOkLbl, ok);
+  cfAction = action;
+  showScreen(scrConfirm);
+}
+
+// ---------------------------------------------------------------------------
+// Secret feature: a message for a moment when a grind finishes
+// ---------------------------------------------------------------------------
+static constexpr uint32_t SPLASH_MS = 1000;
+
+static void buildSplash() {
+  scrSplash = makeScreen();
+  lv_obj_t* l = makeLabel(scrSplash, FONT_20, "thanks for grinding kitten", 0, 0);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(l, S(170));
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+}
+
+// A grind has finished when it runs to its end, or when Manual (which has no
+// end) is stopped. Not when a timed or profile run is cut short, after a jam
+// clear on its own, or on the BOOT/PWR emergency stop.
+static bool grindFinished(StopReason why) {
+  if (!motor::lastStopWasGrind()) return false;
+  if (why == STOP_DONE) return true;
+  return motor::activeMode() == MODE_MANUAL && (why == STOP_USER || why == STOP_AUTO);
+}
 
 // ---------------------------------------------------------------------------
 // Periodic refresh
@@ -1344,12 +1619,24 @@ static void uiTick(lv_timer_t*) {
   const bool busy = motor::busy();
   if (busy && !motor::isJamClear() && motor::activeMode() == MODE_MANUAL) lastRunMs = motor::elapsedMs();
 
-  switch (motor::takeStopReason()) {
+  const StopReason why = motor::takeStopReason();
+  switch (why) {
     case STOP_DONE: showMessage("DONE"); break;
     case STOP_AUTO: showMessage("AUTO-STOP"); break;
-    case STOP_USER: showMessage("STOPPED"); break;
+    case STOP_USER:
+    case STOP_HARD: showMessage("STOPPED"); break;
     default: break;
   }
+  if (why != STOP_NONE && settings.secret && grindFinished(why) && curScr == scrHome) {
+    showScreen(scrSplash);
+    splashUntil = millis() + SPLASH_MS;
+  }
+  if (curScr == scrSplash && (int32_t)(millis() - splashUntil) >= 0) goHome();
+
+  // Runtime counter: saved when the motor stops, not while it runs
+  static bool wasBusy = false;
+  if (wasBusy && !busy) countersSave();
+  wasBusy = busy;
 
   // Whatever started the motor (touch, start switch), show the run. A touch
   // still in progress on another screen is abandoned, so lifting the finger
@@ -1379,6 +1666,7 @@ void uiBegin() {
   buildChoice();
   buildAccent();
   buildConfirm();
+  buildSplash();
 
   curScr = scrHome;
   lv_screen_load(scrHome);
