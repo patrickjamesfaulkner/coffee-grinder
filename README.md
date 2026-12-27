@@ -32,4 +32,4 @@ Status: v1.6.0. Both boards are running v1.4.1 with a 12 V motor; v1.5.0 and v1.
 - v1.4.0 added grind profiles and removed Pulse mode.
 - v1.4.1 added the soft stop.
 - v1.5.0 made profiles a menu of saved profiles, with steps added one at a time.
-- v1.6.0 added purge, smooth steps, the runtime counter and the secret feature, and builds each settings page only while it's open to save memory.
+- v1.6.0 added purge, smooth steps, and the runtime counter, and builds each settings page only while it's open to save memory.
